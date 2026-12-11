@@ -53,3 +53,12 @@ describe('fakeDeps', () => {
     expect(deps.calls).toHaveLength(4)
   })
 })
+
+describe('fakeDeps overrides', () => {
+  it('uses a files override for readFile, exists and fetchText', async () => {
+    const deps = fakeDeps({ files: new Map([['/a.txt', 'hi'], ['https://x/y', 'body']]) })
+    expect(await deps.readFile('/a.txt')).toBe('hi')
+    expect(await deps.exists('/a.txt')).toBe(true)
+    expect(await deps.fetchText('https://x/y')).toBe('body')
+  })
+})

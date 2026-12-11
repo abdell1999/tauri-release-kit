@@ -5,6 +5,7 @@ export interface RunCall { cmd: string; args: string[]; opts?: { cwd?: string; e
 /**
  * In-memory Deps for tests.
  * - `files`: path -> content (listFiles returns every key under a dir; fileSize is the content length).
+ * - `fetchText(url)` answers from `files` keyed by URL (null when absent).
  * - `calls`: every `run` call, in order.
  * - `responses`: answers for `run`, keyed by a "cmd arg0 arg1" prefix; the longest matching key wins.
  *   Unmatched commands answer { code: 0, stdout: '', stderr: '' }.
@@ -21,9 +22,9 @@ export interface FakeDeps extends Deps {
 }
 
 export function fakeDeps(overrides: Partial<FakeDeps> = {}): FakeDeps {
-  const files = new Map<string, string>()
-  const calls: RunCall[] = []
-  const logs: string[] = []
+  const files = overrides.files ?? new Map<string, string>()
+  const calls = overrides.calls ?? []
+  const logs = overrides.logs ?? []
   const fake: FakeDeps = {
     files,
     calls,
