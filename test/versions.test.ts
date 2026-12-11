@@ -181,6 +181,15 @@ describe('package-lock.json', () => {
     expect(deps.calls.find(c => c.cmd === 'git' && c.args[0] === 'add')!.args).toContain('package-lock.json')
   })
 
+  it('bump leaves a stale package-lock.json alone (it did not follow package.json)', async () => {
+    const deps = repo()
+    const stale = LOCK.replaceAll('"version": "1.0.0",\n  "lockfileVersion"', '"version": "0.1.0",\n  "lockfileVersion"')
+    deps.files.set('package-lock.json', stale)
+    const res = await bump(config(), '1.2.3', deps, { dryRun: false })
+    expect(res.changed).not.toContain('package-lock.json')
+    expect(deps.files.get('package-lock.json')).toBe(stale)
+  })
+
   it('bump in dry run lists the lockfile but writes nothing', async () => {
     const deps = repo()
     deps.files.set('package-lock.json', LOCK)

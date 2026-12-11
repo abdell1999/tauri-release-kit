@@ -147,16 +147,17 @@ export async function bump(
 ): Promise<{ changed: string[]; committed: boolean }> {
   if (!isSemver(version)) throw new Error(`"${version}" is not a valid semver version (expected MAJOR.MINOR.PATCH, no leading "v").`)
 
-  const edits: { path: string; kind: VersionFile['kind']; next: string }[] = []
+  const edits: { path: string; kind: VersionFile['kind']; next: string; previous?: string | null }[] = []
   for (const path of trackedFiles(config)) {
     const kind = kindOf(config, path)
     const text = await readText(path, deps)
     if (text === null) throw new Error(`Cannot read ${path}.`)
-    if (versionIn(kind, text) === version) continue
+    const previous = versionIn(kind, text)
+    if (previous === version) continue
     const next = kind === 'Cargo.toml' ? setCargoTomlVersion(text, version)
       : kind === 'tauri.conf.json' ? setTauriConfVersion(text, version)
       : setPackageJsonVersion(text, version)
-    edits.push({ path, kind, next })
+    edits.push({ path, kind, next, previous })
   }
 
   // `npm install` would rewrite these; doing it here keeps the release commit complete.
@@ -164,7 +165,8 @@ export async function bump(
     if (posix.basename(e.path) !== 'package.json') continue
     const lockPath = posix.join(posix.dirname(e.path), 'package-lock.json')
     const lock = await readText(lockPath, deps)
-    if (lock === null || jsonVersion(lock) === version) continue
+    // A lockfile that did not follow package.json (a stray or stale one) is left alone.
+    if (lock === null || jsonVersion(lock) !== e.previous) continue
     edits.push({ path: lockPath, kind: 'package.json', next: setPackageLockVersion(lock, version) })
   }
 

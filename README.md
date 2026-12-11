@@ -103,7 +103,7 @@ tauri-release-kit <command> [options]
 | --- | --- |
 | `init` | Write a starter `tauri-release.config.json`. |
 | `check [<version>]` | Run every check and change nothing. |
-| `bump <version>` | Set the version in every version file, update `Cargo.lock` (`cargo update -p <crate> --offline`, only when it edited `Cargo.toml`), set the two versions of the `package-lock.json` next to each bumped `package.json` (what `npm install` would write) and commit `chore: release v<version>`. Does nothing if the files already have that version. |
+| `bump <version>` | Set the version in every version file, update `Cargo.lock` (`cargo update -p <crate> --offline`, only when it edited `Cargo.toml`), set the two versions of the `package-lock.json` next to each bumped `package.json` when it had the same version as that `package.json` (what `npm install` would write; a stale lockfile is left alone) and commit `chore: release v<version>`. Does nothing if the files already have that version. |
 | `build [--windows] [--linux]` | Build and sign the installers into `release-out/v<version>/`. The version comes from `tauri.conf.json`. Without flags it builds every configured platform that can run here (Windows only on Windows). Refuses to start with uncommitted changes in tracked files. Deletes `release-out/v<version>/latest.json`, which no longer matches the new installers. |
 | `manifest` | Write `release-out/v<version>/latest.json` from the installers of the platforms listed in `build.json`. Refuses if `build.json` was made from another commit than `HEAD`. |
 | `publish` | Tag, push and create (or update) the GitHub release with the installers of the platforms listed in `build.json` and `latest.json`. |
