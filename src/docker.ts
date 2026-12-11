@@ -1,0 +1,64 @@
+import { createHash } from 'node:crypto'
+import type { LinuxBuild } from './config.js'
+
+const SIGNING_NAMES = ['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD']
+
+/** Image name for a Linux build recipe; changes only with what is baked into the image. */
+export function imageTag(l: LinuxBuild): string {
+  const hash = createHash('sha256')
+    .update([l.node, l.rust, l.packageManager, l.aptPackages.join(' ')].join('|'))
+    .digest('hex')
+    .slice(0, 12)
+  return `tauri-release-kit-linux:${hash}`
+}
+
+/** Named volumes that keep the Rust target, the cargo registry and the pnpm store between builds. */
+export function volumeNames(appSlug: string): { target: string; cargo: string; store: string } {
+  return { target: `trk-${appSlug}-target`, cargo: `trk-${appSlug}-cargo`, store: `trk-${appSlug}-store` }
+}
+
+/** The bash script that runs inside the container (written to /work/build.sh, LF endings). */
+export function containerScript(l: LinuxBuild, version: string): string {
+  if (!/^[0-9A-Za-z.+-]+$/.test(version)) throw new Error(`The version "${version}" cannot be used in the Linux build script.`)
+  const install = l.packageManager.startsWith('pnpm')
+    ? 'pnpm config set store-dir /pnpm-store\npnpm install --frozen-lockfile'
+    : 'npm ci'
+  const pkgs = [
+    `$b/appimage/*_${version}_*.AppImage`,
+    `$b/deb/*_${version}_*.deb`,
+    `$b/rpm/*-${version}-*.rpm`,
+  ]
+  const files = [...pkgs, ...pkgs.map(p => `${p}.sig`)].join(' ')
+  return [
+    'set -e',
+    'mkdir -p /src /work/out',
+    'tar -xf /work/src.tar -C /src',
+    'cd /src',
+    install,
+    l.command,
+    'b=$CARGO_TARGET_DIR/release/bundle',
+    `cp ${files} /work/out/`,
+    '',
+  ].join('\n')
+}
+
+/**
+ * Arguments for `docker run`. Every variable travels as `-e NAME` with no value: the value
+ * comes from the environment of the docker process, so no secret appears in the arguments.
+ */
+export function dockerRunArgs(o: { work: string; image: string; appSlug: string; version: string; envNames: string[] }): string[] {
+  const v = volumeNames(o.appSlug)
+  const names = [...new Set([...SIGNING_NAMES, ...o.envNames])]
+  return [
+    'run', '--rm',
+    '-v', `${o.work}:/work`,
+    '-v', `${v.target}:/target`,
+    '-v', `${v.cargo}:/usr/local/cargo/registry`,
+    '-v', `${v.store}:/pnpm-store`,
+    '-e', 'CARGO_TARGET_DIR=/target',
+    '-e', 'APPIMAGE_EXTRACT_AND_RUN=1',
+    '-e', `APP_VERSION=${o.version}`,
+    ...names.flatMap(name => ['-e', name]),
+    o.image, 'bash', '/work/build.sh',
+  ]
+}

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { promises as fs } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
@@ -18,6 +18,10 @@ export interface Deps {
   listFiles(dir: string): Promise<string[]>
   copyFile(from: string, to: string): Promise<void>
   mkdirp(path: string): Promise<void>
+  /** Creates a fresh empty directory in the OS temp dir, named after `prefix`. */
+  makeTempDir(prefix: string): Promise<string>
+  /** Removes a directory and everything in it; no error if it does not exist. */
+  removeDir(path: string): Promise<void>
   /** Body of the URL, or null on 404. Throws on any other non-OK status. */
   fetchText(url: string): Promise<string | null>
   /** Asks for a secret without echoing it. */
@@ -115,6 +119,8 @@ export function realDeps(): Deps {
     listFiles: walk,
     copyFile: (from, to) => fs.copyFile(from, to),
     mkdirp: async path => { await fs.mkdir(path, { recursive: true }) },
+    makeTempDir: prefix => fs.mkdtemp(join(tmpdir(), prefix)),
+    removeDir: path => fs.rm(path, { recursive: true, force: true }),
     fetchText: async url => {
       const res = await fetch(url)
       if (res.status === 404) return null

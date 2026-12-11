@@ -11,12 +11,15 @@ export interface RunCall { cmd: string; args: string[]; opts?: { cwd?: string; e
  *   Unmatched commands answer { code: 0, stdout: '', stderr: '' }.
  * - `secret` / `confirmAnswer`: what promptSecret returns and what confirm accepts (typed line).
  * - `logs`: every `log` line.
+ * - `tempDirs` / `removed`: directories handed out by makeTempDir (`/tmp/<prefix><n>`, n from 1) and removed by removeDir.
  */
 export interface FakeDeps extends Deps {
   files: Map<string, string>
   calls: RunCall[]
   responses: Record<string, Partial<RunResult>>
   logs: string[]
+  tempDirs: string[]
+  removed: string[]
   secret: string
   confirmAnswer: string
 }
@@ -30,6 +33,8 @@ export function fakeDeps(overrides: Partial<FakeDeps> = {}): FakeDeps {
     calls,
     responses: {},
     logs,
+    tempDirs: [],
+    removed: [],
     secret: '',
     confirmAnswer: '',
     async run(cmd, args, opts) {
@@ -54,6 +59,15 @@ export function fakeDeps(overrides: Partial<FakeDeps> = {}): FakeDeps {
     },
     async copyFile(from, to) { files.set(to, await fake.readFile(from)) },
     async mkdirp() {},
+    async makeTempDir(prefix) {
+      const dir = `/tmp/${prefix}${fake.tempDirs.length + 1}`
+      fake.tempDirs.push(dir)
+      return dir
+    },
+    async removeDir(path) {
+      for (const key of [...files.keys()]) if (key.startsWith(path + '/')) files.delete(key)
+      fake.removed.push(path)
+    },
     async fetchText(url) { return files.get(url) ?? null },
     async promptSecret() { return fake.secret },
     async confirm(_question, expected) { return fake.confirmAnswer === expected },
