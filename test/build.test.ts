@@ -151,6 +151,7 @@ describe('buildLinux', () => {
   it('builds the image if missing, archives the commit, runs docker and copies the packages', async () => {
     const deps = linuxDeps()
     deps.responses['docker image inspect'] = { code: 1 }
+    deps.responses['git rev-parse'] = { stdout: '/repo\n' }
     let script = ''
     const write = deps.writeFile
     deps.writeFile = async (path, data) => {
@@ -164,16 +165,18 @@ describe('buildLinux', () => {
       'release-out/v1.2.3/linux/My App_1.2.3_amd64.deb',
     ])
     const cmds = deps.calls.map(c => `${c.cmd} ${c.args.slice(0, 2).join(' ')}`)
-    expect(cmds).toEqual(['docker image inspect', 'docker build -t', 'git -c core.autocrlf=false', 'docker run --rm'])
+    expect(cmds).toEqual(['docker image inspect', 'docker build -t', 'git rev-parse --show-toplevel', 'git -c core.autocrlf=false', 'docker run --rm'])
     const build = deps.calls[1]!
     expect(build.args).toContain('NODE=22')
     expect(build.args).toContain('RUST=stable')
     expect(build.args).toContain('PACKAGE_MANAGER=pnpm@9.12.2')
     expect(build.args).toContain('APT_EXTRA=libfoo-dev')
     expect(build.opts?.inherit).toBe(true)
-    const git = deps.calls[2]!
+    const git = deps.calls[3]!
+    expect(deps.calls[2]!.args).toEqual(['rev-parse', '--show-toplevel'])
+    expect(git.opts?.cwd).toBe('/repo')
     expect(git.args).toEqual(['-c', 'core.autocrlf=false', 'archive', '--format=tar', '-o', `${WORK}/src.tar`, 'abc123'])
-    const run = deps.calls[3]!
+    const run = deps.calls[4]!
     expect(run.args.join(' ')).not.toContain(SIGNING.TAURI_SIGNING_PRIVATE_KEY)
     expect(run.args.join(' ')).not.toContain('hunter2')
     expect(run.args.join(' ')).not.toContain('tok-value')
@@ -184,13 +187,55 @@ describe('buildLinux', () => {
     expect(run.opts?.inherit).toBe(true)
     expect(script).toContain('pnpm install --frozen-lockfile')
     expect(script).not.toContain('\r')
-    expect(deps.removed).toEqual([WORK])
+    expect(deps.removed).toEqual(['release-out/v1.2.3/linux', WORK])
   })
 
   it('skips the image build when the image exists', async () => {
     const deps = linuxDeps()
     await buildLinux(config(), '1.2.3', 'abc123', SIGNING, deps, KEY_A)
     expect(deps.calls.some(c => c.args[0] === 'build')).toBe(false)
+  })
+
+  it('with bundle.targets ["appimage"] requires and copies only the AppImage', async () => {
+    const deps = linuxDeps({ omit: ['My App_1.2.3_amd64.deb', 'My App_1.2.3_amd64.deb.sig', 'My App-1.2.3-1.x86_64.rpm', 'My App-1.2.3-1.x86_64.rpm.sig'] })
+    deps.files.set(TAURI_CONF, JSON.stringify({ productName: 'My App', bundle: { targets: ['appimage', 'nsis'] } }))
+    let script = ''
+    const write = deps.writeFile
+    deps.writeFile = async (path, data) => {
+      if (path.endsWith('build.sh')) script = data
+      await write(path, data)
+    }
+    const out = await buildLinux(config(), '1.2.3', 'abc', SIGNING, deps, KEY_A)
+    expect(out).toEqual(['release-out/v1.2.3/linux/My App_1.2.3_amd64.AppImage'])
+    expect(script).toContain('.AppImage')
+    expect(script).not.toContain('.deb')
+  })
+
+  it('requires all three packages when bundle.targets is "all" or absent', async () => {
+    const deps = linuxDeps({ omit: ['My App_1.2.3_amd64.deb', 'My App_1.2.3_amd64.deb.sig'] })
+    deps.files.set(TAURI_CONF, JSON.stringify({ productName: 'My App', bundle: { targets: 'all' } }))
+    await expect(buildLinux(config(), '1.2.3', 'abc', SIGNING, deps, KEY_A)).rejects.toThrow(/\.deb/)
+  })
+
+  it('fails when bundle.targets lists no Linux package', async () => {
+    const deps = linuxDeps()
+    deps.files.set(TAURI_CONF, JSON.stringify({ productName: 'My App', bundle: { targets: ['nsis', 'msi'] } }))
+    await expect(buildLinux(config(), '1.2.3', 'abc', SIGNING, deps, KEY_A)).rejects.toThrow(/bundle\.targets builds no Linux package/)
+  })
+
+  it('does not mask the build error when removing the work dir fails', async () => {
+    const deps = linuxDeps()
+    deps.responses['docker run'] = { code: 1 }
+    deps.removeDir = async () => { throw new Error('EBUSY') }
+    await expect(buildLinux(config(), '1.2.3', 'abc', SIGNING, deps, KEY_A)).rejects.toThrow(/docker run/)
+    expect(deps.logs.join('\n')).toMatch(/EBUSY/)
+  })
+
+  it('clears stale files of the platform folder before copying', async () => {
+    const deps = linuxDeps()
+    deps.files.set('release-out/v1.2.3/linux/Old_1.2.3_amd64.deb', 'stale')
+    await buildLinux(config(), '1.2.3', 'abc', SIGNING, deps, KEY_A)
+    expect(deps.files.has('release-out/v1.2.3/linux/Old_1.2.3_amd64.deb')).toBe(false)
   })
 
   it('fails when a package is missing', async () => {

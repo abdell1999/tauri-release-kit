@@ -2,7 +2,7 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ReleaseConfig } from './config.js'
 import type { Deps, RunResult } from './deps.js'
-import { containerScript, dockerRunArgs, imageTag, volumeNames } from './docker.js'
+import { containerScript, dockerRunArgs, imageTag, LINUX_PACKAGES } from './docker.js'
 import { collectAssets, wrongKeyAssets, type Asset } from './manifest.js'
 import { redact, type SigningEnv } from './signing.js'
 
@@ -40,15 +40,21 @@ function appSlug(productName: string): string {
   return productName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'app'
 }
 
-async function productNameOf(config: ReleaseConfig, deps: Deps): Promise<string> {
-  let name: unknown
+async function readTauriConf(config: ReleaseConfig, deps: Deps): Promise<{ productName: string; packages: string[] }> {
+  let conf: { productName?: unknown; bundle?: { targets?: unknown } }
   try {
-    name = (JSON.parse(await deps.readFile(config.tauriConf)) as { productName?: unknown }).productName
+    conf = JSON.parse(await deps.readFile(config.tauriConf)) as typeof conf
   } catch {
     throw new Error(`${config.tauriConf} cannot be read as JSON.`)
   }
+  const name = conf.productName
   if (typeof name !== 'string' || name.trim() === '') throw new Error(`${config.tauriConf} has no productName.`)
-  return name
+  const targets = conf.bundle?.targets
+  if (!Array.isArray(targets)) return { productName: name, packages: LINUX_PACKAGES }
+  const byTarget: Record<string, string> = { appimage: '.AppImage', deb: '.deb', rpm: '.rpm' }
+  const packages = LINUX_PACKAGES.filter(ext => targets.some(t => typeof t === 'string' && byTarget[t.toLowerCase()] === ext))
+  if (packages.length === 0) throw new Error(`bundle.targets builds no Linux package (${config.tauriConf} lists ${targets.join(', ')}).`)
+  return { productName: name, packages }
 }
 
 function failure(what: string, r: RunResult): Error {
@@ -108,6 +114,8 @@ async function collect(
     throw new Error(`Signed with another key than the one configured (the updater would reject them): ${wrong.join(', ')}`)
   }
   const dest = `${outDir(version)}/${platform}`
+  // Stale files of an earlier build must not linger next to this one.
+  await deps.removeDir(dest)
   await deps.mkdirp(dest)
   const copied: string[] = []
   for (const asset of assets) {
@@ -162,14 +170,20 @@ export async function buildLinux(
       if (value === undefined) throw new Error(`The environment variable ${name} (build.linux.env) is not set.`)
       extra[name] = value
     }
-    const slug = appSlug(await productNameOf(config, deps))
-    const script = containerScript(linux, version)
+    const { productName, packages } = await readTauriConf(config, deps)
+    const slug = appSlug(productName)
+    const script = containerScript(linux, version, packages)
     const image = imageTag(linux)
     await ensureImage(config, image, deps)
 
+    // Whole repo even when run from a subfolder.
+    const top = await deps.run('git', ['rev-parse', '--show-toplevel'])
+    if (top.code !== 0) throw failure('git rev-parse', top)
+    const root = top.stdout.trim() || undefined
+
     const work = await deps.makeTempDir(`trk-${slug}-linux-`)
     try {
-      const git = await deps.run('git', ['-c', 'core.autocrlf=false', 'archive', '--format=tar', '-o', `${work}/src.tar`, commit])
+      const git = await deps.run('git', ['-c', 'core.autocrlf=false', 'archive', '--format=tar', '-o', `${work}/src.tar`, commit], { cwd: root })
       if (git.code !== 0) throw failure('git archive', git)
       await deps.writeFile(`${work}/build.sh`, script)
       const names = [...Object.keys(config.env), ...linux.env]
@@ -178,9 +192,13 @@ export async function buildLinux(
         inherit: true,
       })
       if (run.code !== 0) throw failure('docker run', run)
-      return await collect(await deps.listFiles(`${work}/out`), 'linux', version, expectedKeyId, ['.AppImage', '.deb', '.rpm'], deps)
+      return await collect(await deps.listFiles(`${work}/out`), 'linux', version, expectedKeyId, packages, deps)
     } finally {
-      await deps.removeDir(work)
+      try {
+        await deps.removeDir(work)
+      } catch (e) {
+        deps.log(`Warning: could not remove ${work}: ${e instanceof Error ? e.message : String(e)}`)
+      }
     }
   })
 }

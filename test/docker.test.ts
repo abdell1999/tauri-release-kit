@@ -62,6 +62,15 @@ describe('containerScript', () => {
     expect(s).toContain('/work/out')
   })
 
+  it('copies only the required package kinds, tolerating missing matches', () => {
+    const s = containerScript(LINUX, '1.2.3', ['.AppImage'])
+    expect(s).toContain('shopt -s nullglob')
+    expect(s).toContain('.AppImage')
+    expect(s).not.toContain('.deb')
+    expect(s).not.toContain('.rpm')
+    expect(s).toContain('repo root')
+  })
+
   it('refuses a version that is not shell safe', () => {
     expect(() => containerScript(LINUX, '1.0.0; rm -rf /')).toThrow(/version/)
   })

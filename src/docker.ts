@@ -17,27 +17,36 @@ export function volumeNames(appSlug: string): { target: string; cargo: string; s
   return { target: `trk-${appSlug}-target`, cargo: `trk-${appSlug}-cargo`, store: `trk-${appSlug}-store` }
 }
 
-/** The bash script that runs inside the container (written to /work/build.sh, LF endings). */
-export function containerScript(l: LinuxBuild, version: string): string {
+export const LINUX_PACKAGES = ['.AppImage', '.deb', '.rpm']
+
+/**
+ * The bash script that runs inside the container (written to /work/build.sh, LF endings).
+ * `packages` are the package kinds to copy out; unmatched globs are skipped (the host
+ * checks that every required package and its .sig arrived).
+ */
+export function containerScript(l: LinuxBuild, version: string, packages: string[] = LINUX_PACKAGES): string {
   if (!/^[0-9A-Za-z.+-]+$/.test(version)) throw new Error(`The version "${version}" cannot be used in the Linux build script.`)
   const install = l.packageManager.startsWith('pnpm')
     ? 'pnpm config set store-dir /pnpm-store\npnpm install --frozen-lockfile'
     : 'npm ci'
-  const pkgs = [
-    `$b/appimage/*_${version}_*.AppImage`,
-    `$b/deb/*_${version}_*.deb`,
-    `$b/rpm/*-${version}-*.rpm`,
-  ]
+  const globs: Record<string, string> = {
+    '.AppImage': `$b/appimage/*_${version}_*.AppImage`,
+    '.deb': `$b/deb/*_${version}_*.deb`,
+    '.rpm': `$b/rpm/*-${version}-*.rpm`,
+  }
+  const pkgs = packages.map(p => globs[p]).filter((g): g is string => g !== undefined)
   const files = [...pkgs, ...pkgs.map(p => `${p}.sig`)].join(' ')
   return [
     'set -e',
     'mkdir -p /src /work/out',
     'tar -xf /work/src.tar -C /src',
+    '# The archive is the whole repo: install and command run at the repo root (subfolder apps need a workspace-style command).',
     'cd /src',
     install,
     l.command,
     'b=$CARGO_TARGET_DIR/release/bundle',
-    `cp ${files} /work/out/`,
+    'shopt -s nullglob',
+    `for f in ${files}; do cp "$f" /work/out/; done`,
     '',
   ].join('\n')
 }
