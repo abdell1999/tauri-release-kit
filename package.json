@@ -1,0 +1,25 @@
+{
+  "name": "tauri-release-kit",
+  "version": "0.1.0",
+  "description": "Publish signed Tauri 2 releases built on your own machine.",
+  "license": "MIT",
+  "author": "Abdellah (abdell1999)",
+  "type": "module",
+  "bin": { "tauri-release-kit": "dist/cli.js" },
+  "files": ["dist", "templates"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint:pkg": "publint && attw --pack --profile esm-only"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@types/node": "^22.0.0",
+    "publint": "^0.3.25",
+    "tsup": "^9.0.0",
+    "typescript": "~5.8.3",
+    "vitest": "^4.1.12"
+  }
+}
