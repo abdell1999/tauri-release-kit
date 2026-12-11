@@ -4,6 +4,7 @@ import {
   buildWindows,
   outDir,
   readBuildRecord,
+  readProductName,
   resolveBundleDir,
   shellCommand,
   writeBuildRecord,
@@ -305,5 +306,18 @@ describe('build record', () => {
     expect(r?.commit).toBe('def')
     expect(r?.platforms.windows).toBeUndefined()
     expect(r?.platforms.linux).toEqual(['l.deb'])
+  })
+})
+
+describe('readProductName', () => {
+  it('returns productName from tauriConf', async () => {
+    const deps = fakeDeps()
+    deps.files.set(TAURI_CONF, JSON.stringify({ productName: 'My App' }))
+    expect(await readProductName(config(), deps)).toBe('My App')
+  })
+  it('fails when productName is missing', async () => {
+    const deps = fakeDeps()
+    deps.files.set(TAURI_CONF, '{}')
+    await expect(readProductName(config(), deps)).rejects.toThrow(/productName/)
   })
 })

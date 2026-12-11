@@ -51,3 +51,11 @@ describe('parseConfig', () => {
     expect(parseConfig(null, '/h').problems.length).toBeGreaterThan(0)
   })
 })
+
+describe('parseConfig TODO placeholders', () => {
+  it('rejects the TODO values written by init', () => {
+    const { problems } = parseConfig({ publicRepo: 'TODO: owner/name', signing: { key: 'TODO: path to the key' } }, '/h')
+    expect(problems.some((p) => p.includes('publicRepo'))).toBe(true)
+    expect(problems.some((p) => p.includes('signing.key'))).toBe(true)
+  })
+})

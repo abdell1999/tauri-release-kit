@@ -36,6 +36,11 @@ function isObj(v: unknown): v is Obj {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+/** Values `init` leaves for the user to fill in. */
+function isTodo(v: string): boolean {
+  return v.trim().startsWith('TODO')
+}
+
 function checkUnknown(obj: Obj, allowed: string[], prefix: string, problems: string[]): void {
   for (const key of Object.keys(obj)) {
     if (!allowed.includes(key)) problems.push(`Unknown key "${prefix}${key}".`)
@@ -62,7 +67,8 @@ function strList(obj: Obj, key: string, path: string, problems: string[]): strin
   return v as string[]
 }
 
-function expandHome(p: string, homeDir: string): string {
+/** Expands a leading `~` to the home directory. */
+export function expandHome(p: string, homeDir: string): string {
   if (p === '~') return homeDir
   if (p.startsWith('~/') || p.startsWith('~\\')) return homeDir.replace(/[\\/]+$/, '') + '/' + p.slice(2)
   return p
@@ -75,6 +81,7 @@ export function parseConfig(raw: unknown, homeDir: string): { config?: ReleaseCo
 
   let publicRepo = ''
   if (raw.publicRepo === undefined) problems.push('"publicRepo" is required (owner/name).')
+  else if (typeof raw.publicRepo === 'string' && isTodo(raw.publicRepo)) problems.push('"publicRepo" is still TODO: set it to owner/name of the public repo.')
   else if (typeof raw.publicRepo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(raw.publicRepo)) {
     problems.push('"publicRepo" must be in the form owner/name.')
   } else publicRepo = raw.publicRepo
@@ -87,6 +94,7 @@ export function parseConfig(raw: unknown, homeDir: string): { config?: ReleaseCo
     const k = raw.signing.key
     if (k === undefined) problems.push('"signing.key" is required.')
     else if (typeof k !== 'string' || k.trim() === '') problems.push('"signing.key" must be a non-empty string.')
+    else if (isTodo(k)) problems.push('"signing.key" is still TODO: set it to the path of your Tauri signing key.')
     else signingKey = expandHome(k, homeDir)
   }
 

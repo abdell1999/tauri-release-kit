@@ -40,15 +40,30 @@ function appSlug(productName: string): string {
   return productName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'app'
 }
 
-async function readTauriConf(config: ReleaseConfig, deps: Deps): Promise<{ productName: string; packages: string[] }> {
-  let conf: { productName?: unknown; bundle?: { targets?: unknown } }
+type TauriConf = { productName?: unknown; bundle?: { targets?: unknown } }
+
+async function readConfJson(config: ReleaseConfig, deps: Deps): Promise<TauriConf> {
   try {
-    conf = JSON.parse(await deps.readFile(config.tauriConf)) as typeof conf
+    return JSON.parse(await deps.readFile(config.tauriConf)) as TauriConf
   } catch {
     throw new Error(`${config.tauriConf} cannot be read as JSON.`)
   }
+}
+
+function productNameOf(conf: TauriConf, config: ReleaseConfig): string {
   const name = conf.productName
   if (typeof name !== 'string' || name.trim() === '') throw new Error(`${config.tauriConf} has no productName.`)
+  return name
+}
+
+/** productName from tauriConf; throws when the file cannot be read or has none. */
+export async function readProductName(config: ReleaseConfig, deps: Deps): Promise<string> {
+  return productNameOf(await readConfJson(config, deps), config)
+}
+
+async function readTauriConf(config: ReleaseConfig, deps: Deps): Promise<{ productName: string; packages: string[] }> {
+  const conf = await readConfJson(config, deps)
+  const name = productNameOf(conf, config)
   const targets = conf.bundle?.targets
   if (!Array.isArray(targets)) return { productName: name, packages: LINUX_PACKAGES }
   const byTarget: Record<string, string> = { appimage: '.AppImage', deb: '.deb', rpm: '.rpm' }

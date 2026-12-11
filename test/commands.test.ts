@@ -1,0 +1,272 @@
+import { describe, expect, it } from 'vitest'
+import { parseArgs } from '../src/args.js'
+import { runCommand } from '../src/commands.js'
+import { fakeDeps, type FakeDeps } from './fakeDeps.js'
+
+// Synthetic minisign boxes: the same key id in the public key and the signatures.
+function box(idHex: string, extra = 32): string {
+  const payload = Buffer.concat([Buffer.from('Ed'), Buffer.from(idHex, 'hex'), Buffer.alloc(extra)]).toString('base64')
+  return Buffer.from(`untrusted comment: x\n${payload}\n`).toString('base64')
+}
+const PUB = box('0102030405060708')
+const SIG = box('0102030405060708', 64)
+const SECRET_KEY = Buffer.from('untrusted comment: rsign encrypted secret key\nSECRETKEYLINE\n').toString('base64')
+const COMMIT = 'c'.repeat(40)
+const REPO = 'me/app-public'
+const CONF = 'src-tauri/tauri.conf.json'
+const OUT = 'release-out/v1.1.0'
+const WORK = '/tmp/trk-my-app-linux-1'
+
+function setup(o: { platform?: NodeJS.Platform; published?: boolean } = {}): { deps: FakeDeps; events: string[] } {
+  const deps = fakeDeps({ platform: o.platform ?? 'win32' })
+  const events: string[] = []
+  const f = deps.files
+  f.set('tauri-release.config.json', JSON.stringify({
+    publicRepo: REPO,
+    signing: { key: '/keys/app.key' },
+    bundleDir: 'bundle',
+    preflight: ['pnpm test'],
+    build: { windows: 'pnpm tauri build', linux: { command: 'pnpm tauri build', packageManager: 'pnpm' } },
+  }))
+  f.set('package.json', '{\n  "name": "app",\n  "version": "1.0.0"\n}\n')
+  f.set(CONF, JSON.stringify({ productName: 'My App', version: '1.0.0', bundle: { targets: ['nsis', 'appimage'] }, plugins: { updater: { pubkey: PUB } } }, null, 2))
+  f.set('src-tauri/Cargo.toml', '[package]\nname = "my-app"\nversion = "1.0.0"\n')
+  f.set('/keys/app.key', SECRET_KEY)
+  f.set('/keys/app.key.pub', PUB)
+  // What the builds leave behind (the fake commands do not create files).
+  f.set('bundle/nsis/My App_1.1.0_x64-setup.exe', 'exe')
+  f.set('bundle/nsis/My App_1.1.0_x64-setup.exe.sig', SIG)
+  f.set(`${WORK}/out/my-app_1.1.0_amd64.AppImage`, 'appimage')
+  f.set(`${WORK}/out/my-app_1.1.0_amd64.AppImage.sig`, SIG)
+  if (o.published) {
+    f.set(`https://github.com/${REPO}/releases/latest/download/latest.json`, JSON.stringify({ version: '1.0.0' }))
+    deps.responses[`git show v1.0.0:${CONF}`] = { stdout: JSON.stringify({ plugins: { updater: { pubkey: PUB } } }) }
+  }
+  deps.responses['git rev-parse --abbrev-ref HEAD'] = { stdout: 'main\n' }
+  deps.responses['git rev-parse HEAD'] = { stdout: COMMIT + '\n' }
+  deps.responses['git rev-parse @{u}'] = { stdout: COMMIT + '\n' }
+  deps.responses['git rev-parse -q --verify refs/tags/v1.1.0^{commit}'] = { code: 1 }
+  deps.responses['gh release view'] = { code: 1 }
+  deps.secret = 'hunter2'
+
+  const { run, writeFile, promptSecret, fetchText } = deps
+  deps.run = async (cmd, args, opts) => { events.push([cmd, ...args].join(' ')); return run(cmd, args, opts) }
+  deps.writeFile = async (path, data) => { events.push(`write ${path}`); return writeFile(path, data) }
+  deps.promptSecret = async q => { events.push('prompt'); return promptSecret(q) }
+  deps.fetchText = async url => { events.push(`fetch ${url}`); return fetchText(url) }
+  return { deps, events }
+}
+
+async function run(deps: FakeDeps, argv: string[]): Promise<number> {
+  const { command, positional, flags, problems } = parseArgs(argv)
+  expect(problems).toEqual([])
+  return runCommand(command, positional, flags, deps, '.')
+}
+
+const at = (events: string[], prefix: string): number => {
+  const i = events.findIndex(e => e.startsWith(prefix))
+  if (i < 0) throw new Error(`no event "${prefix}" in:\n${events.join('\n')}`)
+  return i
+}
+const built = (events: string[]) => events.some(e => e.startsWith('cmd.exe /d /s /c pnpm tauri build') || e.startsWith('docker run'))
+
+describe('release', () => {
+  it('release stops before bump when a check fails', async () => {
+    const { deps, events } = setup()
+    deps.responses['git status'] = { stdout: ' M src/main.ts\n' }
+    expect(await run(deps, ['release', '1.1.0', '--yes'])).toBe(1)
+    expect(deps.logs.join('\n')).toContain('✗ uncommitted changes')
+    expect(events.filter(e => e.startsWith('write '))).toEqual([])
+    expect(events.some(e => e.startsWith('git commit'))).toBe(false)
+    expect(built(events)).toBe(false)
+    expect(events).not.toContain('prompt')
+  })
+
+  it('release --dry-run builds nothing and asks no password', async () => {
+    const { deps, events } = setup()
+    expect(await run(deps, ['release', '1.1.0', '--dry-run'])).toBe(0)
+    expect(events).not.toContain('prompt')
+    expect(built(events)).toBe(false)
+    expect(events.some(e => e.startsWith('write ') || e.startsWith('git commit') || e.startsWith('git push') || e.startsWith('gh release create') || e.startsWith('docker run') || e.startsWith('docker build'))).toBe(false)
+    const out = deps.logs.join('\n')
+    expect(out).toContain('package.json')
+    expect(out).toContain(CONF)
+    expect(out).toContain('src-tauri/Cargo.toml')
+    expect(out).toContain('v1.1.0')
+    expect(out).toContain(REPO)
+    expect(out).toContain('My App v1.1.0')
+    expect(out).toMatch(/Windows/)
+    expect(out).toMatch(/Linux/)
+  })
+
+  it('release runs steps in order', async () => {
+    const { deps, events } = setup({ published: true })
+    expect(await run(deps, ['release', '1.1.0', '--yes'])).toBe(0)
+    const order = [
+      'git status',
+      'git fetch --tags',
+      'write package.json',
+      'git commit -m chore: release v1.1.0',
+      'cmd.exe /d /s /c pnpm test',
+      'prompt',
+      'cmd.exe /d /s /c pnpm tauri build',
+      'docker run',
+      `write ${OUT}/build.json`,
+      `write ${OUT}/latest.json`,
+      'git tag -a v1.1.0',
+      'git push --atomic origin main v1.1.0',
+      'gh release create v1.1.0',
+    ].map(p => at(events, p))
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+    const latest = JSON.parse(deps.files.get(`${OUT}/latest.json`)!)
+    expect(latest.version).toBe('1.1.0')
+    expect(latest.pub_date).toBe('2026-01-01T00:00:00.000Z')
+    expect(latest.notes).toBe('')
+    expect(latest.platforms['windows-x86_64'].url).toBe(`https://github.com/${REPO}/releases/download/v1.1.0/My.App_1.1.0_x64-setup.exe`)
+    expect(Object.keys(latest.platforms)).toContain('linux-x86_64')
+    expect(events.filter(e => e === 'prompt')).toHaveLength(1)
+  })
+
+  it('release with --skip-linux builds only Windows', async () => {
+    const { deps, events } = setup()
+    expect(await run(deps, ['release', '1.1.0', '--yes', '--skip-linux', '--skip-preflight'])).toBe(0)
+    expect(events.some(e => e.startsWith('cmd.exe /d /s /c pnpm tauri build'))).toBe(true)
+    expect(events.some(e => e.startsWith('docker'))).toBe(false)
+    expect(events.some(e => e.includes('pnpm test'))).toBe(false)
+    const record = JSON.parse(deps.files.get(`${OUT}/build.json`)!)
+    expect(record.platforms.linux).toBeUndefined()
+    expect(record.platforms.windows).toEqual([`${OUT}/windows/My App_1.1.0_x64-setup.exe`])
+  })
+
+  it('stops before bump when Windows is wanted on a non-Windows host', async () => {
+    const { deps, events } = setup({ platform: 'linux' })
+    expect(await run(deps, ['release', '1.1.0', '--yes'])).toBe(1)
+    expect(deps.logs.join('\n')).toContain('--skip-windows')
+    expect(events.some(e => e.startsWith('write ') || e.startsWith('git commit'))).toBe(false)
+  })
+
+  it('a failing preflight command stops the release', async () => {
+    const { deps, events } = setup()
+    deps.responses['cmd.exe /d /s /c pnpm test'] = { code: 1 }
+    expect(await run(deps, ['release', '1.1.0', '--yes'])).toBe(1)
+    expect(events).not.toContain('prompt')
+    expect(built(events)).toBe(false)
+  })
+
+  it('an invalid version is a usage error', async () => {
+    const { deps, events } = setup()
+    expect(await run(deps, ['release', 'v1.1.0'])).toBe(2)
+    expect(events).toEqual([])
+  })
+
+  it('rerun after a failed push continues from the unpushed bump commit', async () => {
+    const { deps, events } = setup()
+    for (const [file, text] of [['package.json', deps.files.get('package.json')!], [CONF, deps.files.get(CONF)!], ['src-tauri/Cargo.toml', deps.files.get('src-tauri/Cargo.toml')!]] as const) {
+      deps.files.set(file, text.replaceAll('1.0.0', '1.1.0'))
+    }
+    deps.responses['git rev-parse @{u}'] = { stdout: 'p'.repeat(40) + '\n' }
+    deps.responses['git rev-parse HEAD~1'] = { stdout: 'p'.repeat(40) + '\n' }
+    deps.responses['git log -1 --format=%s'] = { stdout: 'chore: release v1.1.0\n' }
+    expect(await run(deps, ['release', '1.1.0', '--yes'])).toBe(0)
+    expect(events.some(e => e.startsWith('git commit'))).toBe(false)
+    expect(events.some(e => e.startsWith('git push --atomic origin main v1.1.0'))).toBe(true)
+  })
+
+  it('one commit ahead with another subject still stops', async () => {
+    const { deps } = setup()
+    deps.responses['git rev-parse @{u}'] = { stdout: 'p'.repeat(40) + '\n' }
+    deps.responses['git rev-parse HEAD~1'] = { stdout: 'p'.repeat(40) + '\n' }
+    deps.responses['git log -1 --format=%s'] = { stdout: 'feat: something\n' }
+    expect(await run(deps, ['release', '1.1.0', '--yes'])).toBe(1)
+    expect(deps.logs.join('\n')).toContain('✗ your branch is not in sync')
+  })
+
+  it('a failing build never prints the password', async () => {
+    const { deps } = setup()
+    deps.responses['cmd.exe /d /s /c pnpm tauri build'] = { code: 1, stderr: 'bad password hunter2' }
+    expect(await run(deps, ['release', '1.1.0', '--yes', '--skip-linux'])).toBe(1)
+    const out = deps.logs.join('\n')
+    expect(out).toContain('✗ ')
+    expect(out).not.toContain('hunter2')
+  })
+})
+
+describe('other commands', () => {
+  it('check passes on a clean repo', async () => {
+    const { deps } = setup()
+    expect(await run(deps, ['check', '1.1.0'])).toBe(0)
+    expect(deps.logs).toContain('All checks passed.')
+  })
+
+  it('check reports a tag on another commit', async () => {
+    const { deps } = setup()
+    deps.responses['git rev-parse -q --verify refs/tags/v1.1.0^{commit}'] = { stdout: 'd'.repeat(40) + '\n' }
+    expect(await run(deps, ['check', '1.1.0'])).toBe(1)
+    expect(deps.logs.join('\n')).toContain('✗ tag v1.1.0 already exists')
+  })
+
+  it('missing config points at init', async () => {
+    const deps = fakeDeps()
+    expect(await run(deps, ['check'])).toBe(1)
+    expect(deps.logs.join('\n')).toContain('tauri-release-kit init')
+  })
+
+  it('unknown command prints usage and exits 2', async () => {
+    const deps = fakeDeps()
+    expect(await runCommand('frobnicate', [], parseArgs([]).flags, deps, '.')).toBe(2)
+    expect(deps.logs.join('\n')).toMatch(/Usage/)
+  })
+
+  it('--help prints usage, --version the package version', async () => {
+    const deps = fakeDeps()
+    expect(await run(deps, ['--help'])).toBe(0)
+    expect(deps.logs.join('\n')).toMatch(/release <version>/)
+    deps.logs.length = 0
+    expect(await run(deps, ['--version'])).toBe(0)
+    expect(deps.logs[0]).toMatch(/^\d+\.\d+\.\d+/)
+  })
+
+  it('manifest refuses the placeholder pubkey unless --allow-test-build', async () => {
+    const { deps } = setup()
+    const conf = JSON.parse(deps.files.get(CONF)!)
+    conf.version = '1.1.0'
+    conf.plugins.updater.pubkey = 'REPLACE_WITH_UPDATER_PUBLIC_KEY'
+    deps.files.set(CONF, JSON.stringify(conf))
+    deps.files.set(`${OUT}/build.json`, JSON.stringify({ version: '1.1.0', commit: COMMIT, keyId: '0807060504030201', platforms: { windows: ['x'] } }))
+    deps.files.set(`${OUT}/windows/My App_1.1.0_x64-setup.exe`, 'exe')
+    deps.files.set(`${OUT}/windows/My App_1.1.0_x64-setup.exe.sig`, SIG)
+    expect(await run(deps, ['manifest'])).toBe(1)
+    expect(deps.files.has(`${OUT}/latest.json`)).toBe(false)
+    expect(await run(deps, ['manifest', '--allow-test-build', '--base-url', 'https://example.com/dl/'])).toBe(0)
+    const latest = JSON.parse(deps.files.get(`${OUT}/latest.json`)!)
+    expect(latest.platforms['windows-x86_64'].url).toBe('https://example.com/dl/My.App_1.1.0_x64-setup.exe')
+  })
+
+  it('manifest --merge auto keeps the platforms already published', async () => {
+    const { deps } = setup()
+    const conf = JSON.parse(deps.files.get(CONF)!)
+    conf.version = '1.1.0'
+    deps.files.set(CONF, JSON.stringify(conf))
+    deps.files.set(`${OUT}/build.json`, JSON.stringify({ version: '1.1.0', commit: COMMIT, keyId: '0807060504030201', platforms: { linux: ['x'] } }))
+    deps.files.set(`${OUT}/linux/my-app_1.1.0_amd64.AppImage`, 'a')
+    deps.files.set(`${OUT}/linux/my-app_1.1.0_amd64.AppImage.sig`, SIG)
+    deps.files.set(`https://github.com/${REPO}/releases/download/v1.1.0/latest.json`, JSON.stringify({
+      version: '1.1.0', notes: '', pub_date: 'x', platforms: { 'windows-x86_64': { signature: 's', url: 'u' } },
+    }))
+    expect(await run(deps, ['manifest', '--merge', 'auto'])).toBe(0)
+    const latest = JSON.parse(deps.files.get(`${OUT}/latest.json`)!)
+    expect(Object.keys(latest.platforms).sort()).toEqual(['linux-x86_64', 'linux-x86_64-appimage', 'windows-x86_64'])
+  })
+
+  it('manifest fails on a signature made with another key', async () => {
+    const { deps } = setup()
+    const conf = JSON.parse(deps.files.get(CONF)!)
+    conf.version = '1.1.0'
+    deps.files.set(CONF, JSON.stringify(conf))
+    deps.files.set(`${OUT}/build.json`, JSON.stringify({ version: '1.1.0', commit: COMMIT, keyId: 'FFFFFFFFFFFFFFFF', platforms: { windows: ['x'] } }))
+    deps.files.set(`${OUT}/windows/My App_1.1.0_x64-setup.exe`, 'exe')
+    deps.files.set(`${OUT}/windows/My App_1.1.0_x64-setup.exe.sig`, SIG)
+    expect(await run(deps, ['manifest'])).toBe(1)
+    expect(deps.logs.join('\n')).toContain('My App_1.1.0_x64-setup.exe')
+  })
+})

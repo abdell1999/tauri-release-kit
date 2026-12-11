@@ -1,4 +1,4 @@
-import { outDir, readBuildRecord } from './build.js'
+import { outDir, readBuildRecord, readProductName } from './build.js'
 import { tagProblem } from './checks.js'
 import type { ReleaseConfig } from './config.js'
 import type { Deps, RunResult } from './deps.js'
@@ -18,15 +18,6 @@ export interface PublishPlan {
 
 const baseName = (path: string): string => path.split(/[\\/]/).pop() ?? path
 const short = (sha: string): string => sha.trim().slice(0, 7)
-
-async function productName(config: ReleaseConfig, deps: Deps): Promise<string | null> {
-  try {
-    const name = (JSON.parse(await deps.readFile(config.tauriConf)) as { productName?: unknown }).productName
-    return typeof name === 'string' && name.trim() !== '' ? name : null
-  } catch {
-    return null
-  }
-}
 
 async function installerFiles(deps: Deps, dir: string): Promise<string[]> {
   try {
@@ -71,8 +62,15 @@ export async function planPublish(
     problems.push(`notes file not found: ${o.notesFile}`)
   }
 
-  const name = await productName(config, deps)
-  if (name === null) problems.push(`${config.tauriConf} has no productName`)
+  let title = config.releaseTitle.replaceAll('{version}', version)
+  if (title.includes('{productName}')) {
+    try {
+      const name = await readProductName(config, deps)
+      title = title.replaceAll('{productName}', () => name)
+    } catch (e) {
+      problems.push(e instanceof Error ? e.message : String(e))
+    }
+  }
 
   if (problems.length > 0) return { problems }
 
@@ -86,7 +84,7 @@ export async function planPublish(
     branch,
     publicRepo: config.publicRepo,
     releaseTarget: config.releaseTarget,
-    title: config.releaseTitle.replaceAll('{productName}', name ?? '').replaceAll('{version}', version),
+    title,
     files,
     releaseExists,
     tagExists,

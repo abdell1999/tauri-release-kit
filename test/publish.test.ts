@@ -167,3 +167,20 @@ describe('describePlan', () => {
     expect(text).toMatch(/generated/)
   })
 })
+
+describe('planPublish title', () => {
+  it('keeps $ in product names literally', async () => {
+    const deps = setup()
+    deps.files.set('src-tauri/tauri.conf.json', JSON.stringify({ productName: 'Cash $& App' }))
+    expect((await planOf(deps)).title).toBe('Cash $& App v1.2.3')
+  })
+
+  it('does not need productName when the title does not use it', async () => {
+    const deps = setup()
+    deps.files.set('src-tauri/tauri.conf.json', JSON.stringify({}))
+    const { config: c } = parseConfig({ publicRepo: 'o/r', signing: { key: '/k' }, releaseTitle: 'v{version}' }, '/home/test')
+    const r = await planPublish(c!, '1.2.3', deps, {})
+    expect(r.problems).toEqual([])
+    expect(r.plan?.title).toBe('v1.2.3')
+  })
+})
