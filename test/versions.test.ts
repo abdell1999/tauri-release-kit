@@ -3,7 +3,7 @@ import { parseConfig } from '../src/config.js'
 import type { ReleaseConfig } from '../src/config.js'
 import {
   bump, cargoTomlPath, crateNameOf, isSemver, readVersions, setCargoTomlVersion,
-  setPackageJsonVersion, setTauriConfVersion, versionMismatchProblems,
+  setPackageJsonVersion, setPackageLockVersion, setTauriConfVersion, versionMismatchProblems,
 } from '../src/versions.js'
 import { fakeDeps } from './fakeDeps.js'
 
@@ -157,5 +157,35 @@ describe('bump', () => {
     expect(res).toEqual({ changed: ['package.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml'], committed: false })
     expect(deps.files).toEqual(before)
     expect(deps.calls).toEqual([])
+  })
+})
+
+const LOCK = '{\n  "name": "app",\n  "version": "1.0.0",\n  "lockfileVersion": 3,\n  "requires": true,\n  "packages": {\n    "": {\n      "name": "app",\n      "version": "1.0.0",\n      "dependencies": {\n        "foo": "^1.0.0"\n      }\n    },\n    "node_modules/foo": {\n      "version": "1.0.0"\n    }\n  }\n}\n'
+
+describe('package-lock.json', () => {
+  it('sets the root version and packages[""].version, nothing else', () => {
+    const out = setPackageLockVersion(LOCK, '1.2.3')
+    expect(out).toBe(LOCK.replace('"version": "1.0.0",\n  "lockfileVersion"', '"version": "1.2.3",\n  "lockfileVersion"')
+      .replace('"name": "app",\n      "version": "1.0.0"', '"name": "app",\n      "version": "1.2.3"'))
+    expect(JSON.parse(out).packages['node_modules/foo'].version).toBe('1.0.0')
+  })
+
+  it('bump updates the package-lock.json next to a bumped package.json and commits it', async () => {
+    const deps = repo()
+    deps.files.set('package-lock.json', LOCK)
+    const res = await bump(config(), '1.2.3', deps, { dryRun: false })
+    expect(res.changed).toEqual(['package.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'package-lock.json'])
+    const lock = JSON.parse(deps.files.get('package-lock.json')!)
+    expect(lock.version).toBe('1.2.3')
+    expect(lock.packages[''].version).toBe('1.2.3')
+    expect(deps.calls.find(c => c.cmd === 'git' && c.args[0] === 'add')!.args).toContain('package-lock.json')
+  })
+
+  it('bump in dry run lists the lockfile but writes nothing', async () => {
+    const deps = repo()
+    deps.files.set('package-lock.json', LOCK)
+    const res = await bump(config(), '1.2.3', deps, { dryRun: true })
+    expect(res.changed).toContain('package-lock.json')
+    expect(deps.files.get('package-lock.json')).toBe(LOCK)
   })
 })

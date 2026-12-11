@@ -59,6 +59,12 @@ export function setPackageJsonVersion(text: string, v: string): string {
   return setJsonVersion(text, v, 'package.json')
 }
 
+/** npm keeps the version twice in package-lock.json: at the top and in packages[""]. */
+export function setPackageLockVersion(text: string, v: string): string {
+  const top = setJsonVersion(text, v, 'package-lock.json')
+  return top.replace(/("packages"\s*:\s*\{\s*""\s*:\s*\{[^{}]*?"version"\s*:\s*")[^"]*(")/, `$1${v}$2`)
+}
+
 export function setTauriConfVersion(text: string, v: string): string {
   return setJsonVersion(text, v, 'tauri.conf.json')
 }
@@ -151,6 +157,15 @@ export async function bump(
       : kind === 'tauri.conf.json' ? setTauriConfVersion(text, version)
       : setPackageJsonVersion(text, version)
     edits.push({ path, kind, next })
+  }
+
+  // `npm install` would rewrite these; doing it here keeps the release commit complete.
+  for (const e of [...edits]) {
+    if (posix.basename(e.path) !== 'package.json') continue
+    const lockPath = posix.join(posix.dirname(e.path), 'package-lock.json')
+    const lock = await readText(lockPath, deps)
+    if (lock === null || jsonVersion(lock) === version) continue
+    edits.push({ path: lockPath, kind: 'package.json', next: setPackageLockVersion(lock, version) })
   }
 
   const changed = edits.map(e => e.path)
