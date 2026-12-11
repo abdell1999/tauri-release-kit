@@ -29,7 +29,7 @@ Run it from the root of the app repo:
 npx tauri-release-kit init
 ```
 
-`init` writes a starter `tauri-release.config.json`. It never overwrites an existing one. It finds `src-tauri/tauri.conf.json` (or the first `apps/*/src-tauri/tauri.conf.json`), detects the package manager from the lockfile and picks a build command (a `tauri:build` script, or any script that runs `tauri build`, or `<pm> tauri build`). The Linux build installs dependencies with pnpm or `npm ci` only, so with Yarn or Bun `init` writes no `build.linux` and says so. Fill in `publicRepo` and `signing.key`, then run `check`.
+`init` writes a starter `tauri-release.config.json`. It never overwrites an existing one. It finds `src-tauri/tauri.conf.json` (or the first `apps/*/src-tauri/tauri.conf.json`), detects the package manager from the lockfile and picks a build command: a `tauri:build` script (or any script that runs `tauri build`) in the root `package.json`, else the same kind of script in the app's own `package.json` (run with `--prefix`, `--dir` or `--cwd`), else `<pm> tauri build` (`npx tauri build` for npm). The Linux build installs dependencies with pnpm or `npm ci` only, so with Yarn or Bun `init` writes no `build.linux` and says so. Fill in `publicRepo` and `signing.key`, then run `check`.
 
 Add the output folder to `.gitignore`:
 
@@ -103,13 +103,13 @@ tauri-release-kit <command> [options]
 | --- | --- |
 | `init` | Write a starter `tauri-release.config.json`. |
 | `check [<version>]` | Run every check and change nothing. |
-| `bump <version>` | Set the version in every version file, update `Cargo.lock` (`cargo update -p <crate> --offline`) and commit `chore: release v<version>`. Does nothing if the files already have that version. |
+| `bump <version>` | Set the version in every version file, update `Cargo.lock` (`cargo update -p <crate> --offline`, only when it edited `Cargo.toml`) and commit `chore: release v<version>`. Does nothing if the files already have that version. |
 | `build [--windows] [--linux]` | Build and sign the installers into `release-out/v<version>/`. The version comes from `tauri.conf.json`. Without flags it builds every configured platform that can run here (Windows only on Windows). |
 | `manifest` | Write `release-out/v<version>/latest.json` from the installers there. |
 | `publish` | Tag, push and create (or update) the GitHub release. |
 | `release <version>` | `check`, `bump`, preflight, `build`, `manifest` and `publish` in one go. |
 
-Versions are `MAJOR.MINOR.PATCH` with no leading `v`. Exit code: 0 success, 1 a check or step failed, 2 usage error.
+Versions are plain `MAJOR.MINOR.PATCH`: no leading `v`, no leading zeros, no `-prerelease` or `+build` suffix (`release`, `check` and `bump` reject them). `build`, `manifest` and `publish` take no version: they read it from `tauri.conf.json` and reject a positional one. Exit code: 0 success, 1 a check or step failed, 2 usage error.
 
 | Option | Applies to | Meaning |
 | --- | --- | --- |
@@ -119,7 +119,7 @@ Versions are `MAJOR.MINOR.PATCH` with no leading `v`. Exit code: 0 success, 1 a 
 | `--skip-linux` | `release`, `check` | Do not build Linux packages. |
 | `--windows`, `--linux` | `build` | Build only these platforms. |
 | `--notes-file <md>` | `manifest`, `publish`, `release` | Release notes. They are also the `notes` of `latest.json`. Without it GitHub generates the notes and `notes` is empty. |
-| `--key <path>` | all | Signing key to use instead of `signing.key`. |
+| `--key <path>` | `check`, `build`, `release` | Signing key to use instead of `signing.key`. |
 | `--previous-ref <ref>` | `check`, `build`, `release` | Commit of the published version, when its tag is not in this repo (see the key rule). |
 | `--merge <latest.json\|auto>` | `manifest` | Add the platforms of an existing `latest.json`. `auto` downloads the one already published for this version. |
 | `--base-url <url>` | `manifest` | Download URL base instead of the GitHub release. |
@@ -174,7 +174,7 @@ So before building, the tool reads the published `latest.json` (`https://github.
 
 - The key file is read when a build starts. Its content is put in `TAURI_SIGNING_PRIVATE_KEY` in the environment of the build process only.
 - The password is read from `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if it is set, otherwise prompted for without echo, once per run.
-- Neither the key nor the password is written to a file, logged or put in a command line. They are masked in everything the tool prints, including error messages.
+- Neither the key nor the password is written to a file, logged or put in a command line. The tool's own messages and error messages mask them. The output of your build commands (`build.windows`, `build.linux.command`, preflight) goes straight to the terminal and is not masked, so make sure your build does not print the environment.
 - Docker gets them as `-e TAURI_SIGNING_PRIVATE_KEY` and `-e TAURI_SIGNING_PRIVATE_KEY_PASSWORD` with no value, so docker reads them from its own environment and they do not appear in `docker run` arguments. The same goes for `env` and `build.linux.env`.
 - Installers signed with another key than the one the build was checked against are rejected before anything is published.
 
@@ -185,7 +185,7 @@ The Linux packages are built in an Ubuntu 22.04 image that the tool builds the f
 - The build runs from `git archive` of the commit being released, so uncommitted files are not in it.
 - The archive is the whole repo. Install and the build command both run at the repo root. An app in a subfolder needs a command that works from the root, for example a root pnpm workspace with `pnpm --filter my-app tauri build`.
 - Install is `pnpm install --frozen-lockfile` when `packageManager` starts with `pnpm` (through corepack), otherwise `npm ci`. Yarn and Bun are not supported in the Linux build.
-- Which packages are built follows `bundle.targets` in `tauri.conf.json`. If it is an array, only the listed `appimage`, `deb` and `rpm` are built and published. If it is `"all"` or absent, all three are.
+- Which packages are built follows `bundle.targets` in `tauri.conf.json`. If it is an array, only the listed `appimage`, `deb` and `rpm` are built and published; an array with none of them makes the Linux build fail. If it is `"all"` or absent, all three are.
 - The Rust target folder, the cargo registry and the pnpm store live in Docker named volumes (`trk-<app>-target`, `-cargo`, `-store`), so later builds are fast.
 - Secrets reach the container as `-e NAME` only. Variables from `env` and `build.linux.env` are passed the same way; `build.linux.env` names must be set in your shell.
 

@@ -64,7 +64,6 @@ Expected: it writes `tauri-release.config.json` and says to fill in `publicRepo`
 
 - `publicRepo` to `you/trk-demo-releases`.
 - `signing.key` to `~/.tauri/trk-demo.key`.
-- `build.linux.packageManager` to `pnpm` (or leave the value `init` detected if it already says `pnpm@...`).
 
 Check that `build.windows` and `build.linux.command` run `tauri build`. Then run `init` again:
 
