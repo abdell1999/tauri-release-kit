@@ -1,6 +1,6 @@
 import type { Deps, RunResult } from '../src/deps.js'
 
-export interface RunCall { cmd: string; args: string[]; opts?: { cwd?: string; env?: Record<string, string>; inherit?: boolean } }
+export interface RunCall { cmd: string; args: string[]; opts?: { cwd?: string; env?: Record<string, string>; inherit?: boolean; verbatim?: boolean } }
 
 /**
  * In-memory Deps for tests.

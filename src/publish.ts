@@ -1,7 +1,8 @@
 import { builtPlatformDirs, outDir, readBuildRecord, readProductName } from './build.js'
-import { NOT_A_GIT_REPO, tagProblem } from './checks.js'
+import { NOT_A_GIT_REPO, tagProblem, uncommittedProblem } from './checks.js'
 import type { ReleaseConfig } from './config.js'
 import type { Deps, RunResult } from './deps.js'
+import { parseJson } from './json.js'
 import { assetNameFor, platformKeysFor } from './manifest.js'
 
 export interface PublishPlan {
@@ -37,7 +38,7 @@ async function installerFiles(deps: Deps, dir: string): Promise<string[]> {
 async function staleLatestReason(deps: Deps, path: string, version: string, files: string[]): Promise<string | null> {
   let latest: { version?: unknown; platforms?: unknown }
   try {
-    latest = JSON.parse((await deps.readFile(path)).replace(/^\uFEFF/, '')) as typeof latest
+    latest = parseJson(await deps.readFile(path)) as typeof latest
   } catch {
     return 'it is not valid JSON'
   }
@@ -93,10 +94,8 @@ export async function planPublish(
     problems.push(`you are on branch ${branch}; releases are made from ${config.requireBranch}`)
   }
 
-  const status = await deps.run('git', ['status', '--porcelain', '--untracked-files=no'])
-  if (status.stdout.trim() !== '') {
-    problems.push('uncommitted changes in tracked files: the build would not match the tagged commit. Commit or stash them, then build again')
-  }
+  const dirty = await uncommittedProblem(deps)
+  if (dirty) problems.push(dirty)
 
   const tagBad = await tagProblem(deps, version, commit)
   if (tagBad) problems.push(tagBad)

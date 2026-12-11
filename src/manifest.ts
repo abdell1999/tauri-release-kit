@@ -117,7 +117,8 @@ export function buildLatestJson(o: {
  */
 export function mergeLatestJson(previous: LatestJson | null, next: LatestJson): LatestJson {
   if (!previous || previous.version !== next.version) return next
-  return { ...next, platforms: { ...previous.platforms, ...next.platforms } }
+  // Without --notes-file the new manifest has no notes: keep the ones already published.
+  return { ...next, notes: next.notes === '' ? previous.notes : next.notes, platforms: { ...previous.platforms, ...next.platforms } }
 }
 
 /**

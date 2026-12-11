@@ -8,8 +8,11 @@ export interface RunResult { code: number; stdout: string; stderr: string }
 
 /** Everything the tool needs from the outside world; tests swap it for an in-memory fake. */
 export interface Deps {
-  /** Runs a command without a shell. With `inherit`, stdio is inherited and stdout/stderr come back ''. */
-  run(cmd: string, args: string[], opts?: { cwd?: string; env?: Record<string, string>; inherit?: boolean }): Promise<RunResult>
+  /**
+   * Runs a command without a shell. With `inherit`, stdio is inherited and stdout/stderr come back ''.
+   * With `verbatim` (Windows), args are passed as written, without Node's quoting (needed by `cmd.exe /s /c`).
+   */
+  run(cmd: string, args: string[], opts?: { cwd?: string; env?: Record<string, string>; inherit?: boolean; verbatim?: boolean }): Promise<RunResult>
   readFile(path: string): Promise<string>
   writeFile(path: string, data: string): Promise<void>
   exists(path: string): Promise<boolean>
@@ -104,6 +107,7 @@ export function realDeps(): Deps {
         cwd: opts.cwd,
         env: { ...process.env, ...opts.env },
         stdio: opts.inherit ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+        windowsVerbatimArguments: opts.verbatim === true,
       })
       child.stdout?.setEncoding('utf8')
       child.stderr?.setEncoding('utf8')

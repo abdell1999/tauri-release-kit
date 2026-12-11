@@ -178,6 +178,12 @@ describe('mergeLatestJson', () => {
     expect(other.platforms).toEqual({ a: entry('a') })
   })
 
+  it('keeps the previous notes when the new manifest has none', () => {
+    const empty = { ...make('1.0.0', { a: entry('a') }), notes: '' }
+    expect(mergeLatestJson(make('1.0.0', {}), empty).notes).toBe('n')
+    expect(mergeLatestJson(make('1.0.0', {}), { ...empty, notes: 'new' }).notes).toBe('new')
+  })
+
   it('returns the new manifest when there is no previous one', () => {
     const next = make('1.0.0', { a: entry('a') })
     expect(mergeLatestJson(null, next)).toEqual(next)

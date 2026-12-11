@@ -1,5 +1,6 @@
 import type { ReleaseConfig } from './config.js'
 import type { Deps } from './deps.js'
+import { parseJson } from './json.js'
 import { keyFileProblem } from './minisign.js'
 import { placeholderPubkeyProblem } from './manifest.js'
 import { readVersions, versionMismatchProblems } from './versions.js'
@@ -41,9 +42,16 @@ async function keyProblems(deps: Deps, keyPath: string): Promise<string[]> {
   return problems
 }
 
+/** Uncommitted changes in tracked files, or null. Checked before a build and before publishing. */
+export async function uncommittedProblem(deps: Deps): Promise<string | null> {
+  const status = await git(deps, ['status', '--porcelain', '--untracked-files=no'])
+  if (status.stdout.trim() === '') return null
+  return 'uncommitted changes in tracked files: the build would not match the tagged commit. Commit or stash them, then build again'
+}
+
 async function pubkeyProblems(config: ReleaseConfig, deps: Deps): Promise<string[]> {
   try {
-    const conf = JSON.parse(await deps.readFile(config.tauriConf)) as { plugins?: { updater?: { pubkey?: unknown } } }
+    const conf = parseJson(await deps.readFile(config.tauriConf)) as { plugins?: { updater?: { pubkey?: unknown } } }
     const pubkey = conf.plugins?.updater?.pubkey
     const problem = placeholderPubkeyProblem(typeof pubkey === 'string' ? pubkey : undefined)
     return problem ? [problem] : []

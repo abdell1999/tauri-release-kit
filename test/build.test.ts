@@ -48,10 +48,13 @@ const TAURI_CONF = 'src-tauri/tauri.conf.json'
 
 describe('shellCommand', () => {
   it('goes through cmd.exe on win32', () => {
-    expect(shellCommand('win32', 'pnpm tauri build')).toEqual({ cmd: 'cmd.exe', args: ['/d', '/s', '/c', 'pnpm tauri build'] })
+    expect(shellCommand('win32', 'pnpm tauri build')).toStrictEqual({ cmd: 'cmd.exe', args: ['/d', '/s', '/c', '"pnpm tauri build"'], verbatim: true })
+  })
+  it('wraps the whole line once so inner quotes reach cmd.exe untouched', () => {
+    expect(shellCommand('win32', 'node -e "console.log(1)"').args.at(-1)).toBe('"node -e "console.log(1)""')
   })
   it('goes through sh elsewhere', () => {
-    expect(shellCommand('linux', 'npm run x')).toEqual({ cmd: 'sh', args: ['-c', 'npm run x'] })
+    expect(shellCommand('linux', 'npm run x')).toStrictEqual({ cmd: 'sh', args: ['-c', 'npm run x'] })
   })
 })
 
@@ -105,8 +108,8 @@ describe('buildWindows', () => {
     const out = await buildWindows(config(), '1.2.3', SIGNING, deps, KEY_A)
     expect(deps.calls[0]).toMatchObject({
       cmd: 'cmd.exe',
-      args: ['/d', '/s', '/c', 'pnpm tauri build'],
-      opts: { inherit: true, env: { VITE_X: 'x', ...SIGNING } },
+      args: ['/d', '/s', '/c', '"pnpm tauri build"'],
+      opts: { inherit: true, verbatim: true, env: { VITE_X: 'x', ...SIGNING } },
     })
     expect(out.sort()).toEqual([
       'release-out/v1.2.3/windows/App_1.2.3_x64-setup.exe',
@@ -342,6 +345,11 @@ describe('build record', () => {
 })
 
 describe('readProductName', () => {
+  it('reads a tauri.conf.json saved with a UTF-8 BOM', async () => {
+    const deps = fakeDeps()
+    deps.files.set(TAURI_CONF, '\uFEFF' + JSON.stringify({ productName: 'My App' }))
+    expect(await readProductName(config(), deps)).toBe('My App')
+  })
   it('returns productName from tauriConf', async () => {
     const deps = fakeDeps()
     deps.files.set(TAURI_CONF, JSON.stringify({ productName: 'My App' }))

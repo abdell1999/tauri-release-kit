@@ -1,7 +1,16 @@
 import type { Deps } from './deps.js'
+import { parseJson as parseStrict } from './json.js'
 import { keyIdOf } from './minisign.js'
 
-export interface KeyRuleInput { publicRepo: string; tauriConfPath: string; currentPubkey: string; signingPubkey: string; previousRef?: string }
+export interface KeyRuleInput {
+  publicRepo: string
+  tauriConfPath: string
+  currentPubkey: string
+  signingPubkey: string
+  previousRef?: string
+  /** Version being built or released, when known. */
+  version?: string
+}
 export type KeyRuleResult =
   | { ok: true; rotation: boolean; previousVersion: string | null; expectedKeyId: string; notice?: string }
   | { ok: false; problem: string }
@@ -13,7 +22,7 @@ function idOrNull(box: unknown): string | null {
 }
 
 function parseJson(text: string): unknown {
-  try { return JSON.parse(text) } catch { return undefined }
+  try { return parseStrict(text) } catch { return undefined }
 }
 
 /**
@@ -58,6 +67,15 @@ export async function checkKeyRule(i: KeyRuleInput, deps: Deps): Promise<KeyRule
       return { ok: false, problem: `the updater pubkey in ${i.tauriConfPath} at ${ref} (v${previousVersion}) is missing or unreadable. Pass --previous-ref <ref> pointing at the commit of the published version` }
     }
     referenceId = referenceId0
+  }
+
+  if (signingId !== referenceId && previousVersion !== null && previousVersion === i.version && i.previousRef === undefined) {
+    // Adding a platform to a release that is already the latest: its own tag carries the key of
+    // the next releases (after a rotation), not the key its users can verify.
+    return {
+      ok: false,
+      problem: `signing key ${signingId} does not match the pubkey in ${i.tauriConfPath} at v${previousVersion} (${referenceId}), and v${previousVersion} is already published: its own tag is not the key users have installed. Pass --previous-ref <tag of the version published before v${previousVersion}>`,
+    }
   }
 
   if (signingId !== referenceId) {

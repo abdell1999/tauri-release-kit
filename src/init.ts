@@ -1,6 +1,7 @@
 import { posix, relative } from 'node:path'
 import { CONFIG_FILE } from './config.js'
 import type { Deps } from './deps.js'
+import { parseJson } from './json.js'
 
 // posix join: forward slashes work on Windows too and keep paths comparable.
 const join = posix.join
@@ -9,7 +10,7 @@ const APP_CONF = /^apps\/[^/]+\/src-tauri\/tauri\.conf\.json$/
 
 async function readJson(deps: Deps, path: string): Promise<Record<string, unknown> | null> {
   try {
-    const parsed: unknown = JSON.parse(await deps.readFile(path))
+    const parsed: unknown = parseJson(await deps.readFile(path))
     return typeof parsed === 'object' && parsed !== null ? parsed as Record<string, unknown> : null
   } catch {
     return null

@@ -82,6 +82,24 @@ describe('checkKeyRule', () => {
     expect(r.problem).toContain('v1.2.0')
   })
 
+  it('adding a platform to a published rotation release asks for --previous-ref', async () => {
+    // v1.2.0 is already the published latest and carries the new key; it is signed with the old one.
+    const deps = setup({ latest: JSON.stringify({ version: '1.2.0' }), show: { code: 0, stdout: conf(NEW) } })
+    const r = await checkKeyRule({ ...base, currentPubkey: NEW, signingPubkey: OLD, version: '1.2.0' }, deps)
+    expect(r.ok).toBe(false)
+    if (r.ok) return
+    expect(r.problem).toContain('v1.2.0 is already published')
+    expect(r.problem).toContain('--previous-ref')
+    deps.responses[`git show v1.1.0:${CONF}`] = { stdout: conf(OLD) }
+    const fixed = await checkKeyRule({ ...base, currentPubkey: NEW, signingPubkey: OLD, version: '1.2.0', previousRef: 'v1.1.0' }, deps)
+    expect(fixed).toMatchObject({ ok: true, rotation: true, expectedKeyId: ID_OLD })
+  })
+
+  it('reads a tauri.conf.json with a UTF-8 BOM at the previous tag', async () => {
+    const deps = setup({ latest: JSON.stringify({ version: '1.2.0' }), show: { code: 0, stdout: '\uFEFF' + conf(OLD) } })
+    expect(await checkKeyRule({ ...base, currentPubkey: OLD, signingPubkey: OLD }, deps)).toMatchObject({ ok: true })
+  })
+
   it('--previous-ref is used instead of v<version>', async () => {
     const deps = setup({ latest: JSON.stringify({ version: '1.2.0' }), show: { code: 0, stdout: conf(OLD) } })
     const r = await checkKeyRule({ ...base, currentPubkey: OLD, signingPubkey: OLD, previousRef: 'abc1234' }, deps)

@@ -68,7 +68,7 @@ const at = (events: string[], prefix: string): number => {
   if (i < 0) throw new Error(`no event "${prefix}" in:\n${events.join('\n')}`)
   return i
 }
-const built = (events: string[]) => events.some(e => e.startsWith('cmd.exe /d /s /c pnpm tauri build') || e.startsWith('docker run'))
+const built = (events: string[]) => events.some(e => e.startsWith('cmd.exe /d /s /c "pnpm tauri build"') || e.startsWith('docker run'))
 
 describe('release', () => {
   it('release stops before bump when a check fails', async () => {
@@ -107,9 +107,9 @@ describe('release', () => {
       'git fetch --tags',
       'write package.json',
       'git commit -m chore: release v1.1.0',
-      'cmd.exe /d /s /c pnpm test',
+      'cmd.exe /d /s /c "pnpm test"',
       'prompt',
-      'cmd.exe /d /s /c pnpm tauri build',
+      'cmd.exe /d /s /c "pnpm tauri build"',
       'docker run',
       `write ${OUT}/build.json`,
       `write ${OUT}/latest.json`,
@@ -130,7 +130,7 @@ describe('release', () => {
   it('release with --skip-linux builds only Windows', async () => {
     const { deps, events } = setup()
     expect(await run(deps, ['release', '1.1.0', '--yes', '--skip-linux', '--skip-preflight'])).toBe(0)
-    expect(events.some(e => e.startsWith('cmd.exe /d /s /c pnpm tauri build'))).toBe(true)
+    expect(events.some(e => e.startsWith('cmd.exe /d /s /c "pnpm tauri build"'))).toBe(true)
     expect(events.some(e => e.startsWith('docker'))).toBe(false)
     expect(events.some(e => e.includes('pnpm test'))).toBe(false)
     const record = JSON.parse(deps.files.get(`${OUT}/build.json`)!)
@@ -147,7 +147,7 @@ describe('release', () => {
 
   it('a failing preflight command stops the release', async () => {
     const { deps, events } = setup()
-    deps.responses['cmd.exe /d /s /c pnpm test'] = { code: 1 }
+    deps.responses['cmd.exe /d /s /c "pnpm test"'] = { code: 1 }
     expect(await run(deps, ['release', '1.1.0', '--yes'])).toBe(1)
     expect(events).not.toContain('prompt')
     expect(built(events)).toBe(false)
@@ -205,7 +205,7 @@ describe('release', () => {
 
   it('a failing build never prints the password', async () => {
     const { deps } = setup()
-    deps.responses['cmd.exe /d /s /c pnpm tauri build'] = { code: 1, stderr: 'bad password hunter2' }
+    deps.responses['cmd.exe /d /s /c "pnpm tauri build"'] = { code: 1, stderr: 'bad password hunter2' }
     expect(await run(deps, ['release', '1.1.0', '--yes', '--skip-linux'])).toBe(1)
     const out = deps.logs.join('\n')
     expect(out).toContain('✗ ')
@@ -326,11 +326,56 @@ describe('other commands', () => {
     deps.files.set(`${OUT}/linux/my-app_1.1.0_amd64.AppImage`, 'a')
     deps.files.set(`${OUT}/linux/my-app_1.1.0_amd64.AppImage.sig`, SIG)
     deps.files.set(`https://github.com/${REPO}/releases/download/v1.1.0/latest.json`, JSON.stringify({
-      version: '1.1.0', notes: '', pub_date: 'x', platforms: { 'windows-x86_64': { signature: 's', url: 'u' } },
+      version: '1.1.0', notes: 'From the Windows release', pub_date: 'x', platforms: { 'windows-x86_64': { signature: SIG, url: 'u' } },
     }))
     expect(await run(deps, ['manifest', '--merge', 'auto'])).toBe(0)
     const latest = JSON.parse(deps.files.get(`${OUT}/latest.json`)!)
     expect(Object.keys(latest.platforms).sort()).toEqual(['linux-x86_64', 'linux-x86_64-appimage', 'windows-x86_64'])
+    expect(latest.notes).toBe('From the Windows release')
+  })
+
+  it('manifest --merge refuses merged entries signed with another key than the build', async () => {
+    for (const merge of ['auto', 'old.json']) {
+      const { deps } = setup()
+      const conf = JSON.parse(deps.files.get(CONF)!)
+      conf.version = '1.1.0'
+      deps.files.set(CONF, JSON.stringify(conf))
+      deps.files.set(`${OUT}/build.json`, JSON.stringify({ version: '1.1.0', commit: COMMIT, keyId: '0807060504030201', platforms: { linux: ['x'] } }))
+      deps.files.set(`${OUT}/linux/my-app_1.1.0_amd64.AppImage`, 'a')
+      deps.files.set(`${OUT}/linux/my-app_1.1.0_amd64.AppImage.sig`, SIG)
+      const previous = JSON.stringify({
+        version: '1.1.0', notes: '', pub_date: 'x', platforms: { 'windows-x86_64': { signature: box('1112131415161718', 64), url: 'u' } },
+      })
+      deps.files.set(`https://github.com/${REPO}/releases/download/v1.1.0/latest.json`, previous)
+      deps.files.set('old.json', previous)
+      expect(await run(deps, ['manifest', '--merge', merge])).toBe(1)
+      expect(deps.logs.join('\n')).toMatch(/windows-x86_64.*0807060504030201/)
+      expect(deps.files.has(`${OUT}/latest.json`)).toBe(false)
+    }
+  })
+
+  it('build refuses uncommitted changes in tracked files', async () => {
+    const { deps, events } = setup()
+    deps.responses['git status --porcelain --untracked-files=no'] = { stdout: ' M src/main.ts\n' }
+    expect(await run(deps, ['build'])).toBe(1)
+    expect(deps.logs.join('\n')).toContain('✗ uncommitted changes in tracked files')
+    expect(events).not.toContain('prompt')
+    expect(built(events)).toBe(false)
+  })
+
+  it('reads a tauri.conf.json saved with a UTF-8 BOM', async () => {
+    const { deps } = setup()
+    deps.files.set(CONF, '\uFEFF' + deps.files.get(CONF)!)
+    expect(await run(deps, ['check', '1.1.0'])).toBe(0)
+    expect(deps.logs).toContain('All checks passed.')
+  })
+
+  it('preflight and the Windows build run through cmd.exe with verbatim arguments', async () => {
+    const { deps } = setup()
+    expect(await run(deps, ['release', '1.1.0', '--yes', '--skip-linux'])).toBe(0)
+    const shell = deps.calls.filter(c => c.cmd === 'cmd.exe')
+    expect(shell.map(c => c.args.at(-1))).toEqual(['"pnpm test"', '"pnpm tauri build"'])
+    expect(shell.every(c => c.opts?.verbatim === true)).toBe(true)
   })
 
   it('manifest uses only the platforms listed in build.json', async () => {

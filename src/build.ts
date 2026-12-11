@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import type { ReleaseConfig } from './config.js'
 import type { Deps, RunResult } from './deps.js'
 import { containerScript, dockerRunArgs, imageTag, LINUX_PACKAGES } from './docker.js'
+import { parseJson } from './json.js'
 import { collectAssets, wrongKeyAssets, type Asset } from './manifest.js'
 import { redact, type SigningEnv } from './signing.js'
 
@@ -21,10 +22,14 @@ export function outDir(version: string): string {
   return `release-out/v${version}`
 }
 
-/** Runs a full command line through the platform shell (`pnpm` and `npm` are .cmd shims on Windows). */
-export function shellCommand(platform: NodeJS.Platform, command: string): { cmd: string; args: string[] } {
+/**
+ * Runs a full command line through the platform shell (`pnpm` and `npm` are .cmd shims on Windows).
+ * On Windows the line is wrapped in one pair of quotes and must be passed verbatim: `cmd /s /c`
+ * strips exactly that pair, and Node's own quoting would escape the quotes inside the command.
+ */
+export function shellCommand(platform: NodeJS.Platform, command: string): { cmd: string; args: string[]; verbatim?: boolean } {
   return platform === 'win32'
-    ? { cmd: 'cmd.exe', args: ['/d', '/s', '/c', command] }
+    ? { cmd: 'cmd.exe', args: ['/d', '/s', '/c', `"${command}"`], verbatim: true }
     : { cmd: 'sh', args: ['-c', command] }
 }
 
@@ -45,7 +50,7 @@ export type TauriConf = { productName?: unknown; version?: unknown; bundle?: { t
 /** tauriConf parsed as JSON; throws a readable error when it cannot be read. */
 export async function readTauriConfJson(config: ReleaseConfig, deps: Deps): Promise<TauriConf> {
   try {
-    return JSON.parse(await deps.readFile(config.tauriConf)) as TauriConf
+    return parseJson(await deps.readFile(config.tauriConf)) as TauriConf
   } catch {
     throw new Error(`${config.tauriConf} cannot be read as JSON.`)
   }
@@ -152,8 +157,8 @@ export async function buildWindows(
     if (deps.platform !== 'win32') throw new Error('Windows installers can only be built on a Windows host.')
     const command = config.build.windows
     if (!command) throw new Error('"build.windows" is not set in the config.')
-    const { cmd, args } = shellCommand(deps.platform, command)
-    const r = await deps.run(cmd, args, { env: { ...config.env, ...signing }, inherit: true })
+    const { cmd, args, verbatim } = shellCommand(deps.platform, command)
+    const r = await deps.run(cmd, args, { env: { ...config.env, ...signing }, inherit: true, ...(verbatim ? { verbatim } : {}) })
     if (r.code !== 0) throw failure('The Windows build', r)
     const bundle = await resolveBundleDir(config, deps)
     const paths = [...await listOrEmpty(`${bundle}/nsis`, deps), ...await listOrEmpty(`${bundle}/msi`, deps)]
@@ -228,7 +233,7 @@ export async function readBuildRecord(version: string, deps: Deps): Promise<Buil
   if (!(await deps.exists(path))) return null
   let raw: Partial<BuildRecord>
   try {
-    raw = JSON.parse(await deps.readFile(path)) as Partial<BuildRecord>
+    raw = parseJson(await deps.readFile(path)) as Partial<BuildRecord>
   } catch {
     throw new Error(`${path} is not valid JSON; delete it and build again.`)
   }

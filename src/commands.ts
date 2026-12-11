@@ -2,11 +2,13 @@ import { createRequire } from 'node:module'
 import { posix } from 'node:path'
 import type { Flags } from './args.js'
 import { buildLinux, buildWindows, builtPlatformDirs, outDir, readBuildRecord, readTauriConfJson, shellCommand, writeBuildRecord, type BuildRecord } from './build.js'
-import { NOT_A_GIT_REPO, NOT_IN_SYNC, repoChecks, tagProblem, versionChecks } from './checks.js'
+import { NOT_A_GIT_REPO, NOT_IN_SYNC, repoChecks, tagProblem, uncommittedProblem, versionChecks } from './checks.js'
 import { CONFIG_FILE, expandHome, parseConfig, type ReleaseConfig } from './config.js'
 import type { Deps } from './deps.js'
 import { initConfig } from './init.js'
+import { parseJson } from './json.js'
 import { checkKeyRule } from './keyRule.js'
+import { keyIdOf } from './minisign.js'
 import { buildLatestJson, collectAssets, mergeLatestJson, placeholderPubkeyProblem, wrongKeyAssets, type LatestJson } from './manifest.js'
 import { describePlan, planPublish, publish, releaseTitle } from './publish.js'
 import { loadSigningEnv, redact, type SigningEnv } from './signing.js'
@@ -98,7 +100,7 @@ async function loadConfig(deps: Deps, cwd: string): Promise<{ config?: ReleaseCo
   if (!await deps.exists(path)) return { problems: [`no ${CONFIG_FILE} here: run \`tauri-release-kit init\``] }
   let raw: unknown
   try {
-    raw = JSON.parse(await deps.readFile(path))
+    raw = parseJson(await deps.readFile(path))
   } catch (e) {
     return { problems: [`${CONFIG_FILE} is not valid JSON: ${e instanceof Error ? e.message : String(e)}`] }
   }
@@ -127,7 +129,7 @@ async function headCommit(deps: Deps): Promise<string> {
 }
 
 /** Checks the signing key against the published release; prints the rotation notice. */
-async function keyRule(c: Ctx): Promise<{ expectedKeyId?: string; problem?: string }> {
+async function keyRule(c: Ctx, version: string | undefined): Promise<{ expectedKeyId?: string; problem?: string }> {
   let signingPubkey: string
   try {
     signingPubkey = await c.deps.readFile(`${c.keyPath}.pub`)
@@ -140,6 +142,7 @@ async function keyRule(c: Ctx): Promise<{ expectedKeyId?: string; problem?: stri
     currentPubkey: (await currentPubkey(c)) ?? '',
     signingPubkey,
     ...(c.flags.previousRef !== undefined ? { previousRef: c.flags.previousRef } : {}),
+    ...(version !== undefined ? { version } : {}),
   }, c.deps)
   if (!r.ok) return { problem: r.problem }
   if (r.notice) c.out.info(`! ${r.notice}`)
@@ -177,7 +180,7 @@ async function listOrEmpty(deps: Deps, dir: string): Promise<string[]> {
 function parseLatest(text: string, source: string): LatestJson {
   let parsed: unknown
   try {
-    parsed = JSON.parse(text)
+    parsed = parseJson(text)
   } catch {
     parsed = undefined
   }
@@ -242,7 +245,20 @@ async function writeManifest(c: Ctx, version: string): Promise<string[]> {
 
   const baseUrl = (c.flags.baseUrl ?? `https://github.com/${c.config.publicRepo}/releases/download/v${version}`).replace(/\/+$/, '')
   const next = buildLatestJson({ version, notes, pubDate: c.deps.now().toISOString(), baseUrl, assets })
-  const latest = mergeLatestJson(await previousLatest(c, version), next)
+  const previous = await previousLatest(c, version)
+  const latest = mergeLatestJson(previous, next)
+  // Entries taken from --merge must be verifiable with the same key as this build.
+  const merged = Object.entries(latest.platforms).filter(([key]) => !(key in next.platforms))
+  const wrongMerged = merged.filter(([, entry]) => {
+    try {
+      return keyIdOf(entry.signature) !== record.keyId
+    } catch {
+      return true
+    }
+  }).map(([key]) => key)
+  if (wrongMerged.length > 0) {
+    return [`--merge: ${wrongMerged.join(', ')} not signed with the key of the build (${record.keyId}), the updater would reject them`]
+  }
   await c.deps.writeFile(`${dir}/latest.json`, JSON.stringify(latest, null, 2) + '\n')
   c.out.step(`Wrote ${dir}/latest.json (${Object.keys(latest.platforms).join(', ')})`)
   return []
@@ -314,7 +330,7 @@ async function cmdCheck(c: Ctx, version: string | undefined): Promise<number> {
   }
   // Missing .pub and placeholder pubkey are already reported by repoChecks.
   if (await deps.exists(`${c.keyPath}.pub`) && !placeholderPubkeyProblem(await currentPubkey(c))) {
-    const rule = await keyRule(c)
+    const rule = await keyRule(c, version)
     if (rule.problem) problems.push(rule.problem)
   }
   if (problems.length > 0) {
@@ -371,7 +387,7 @@ async function cmdRelease(c: Ctx, version: string): Promise<number> {
   }
 
   out.step('Checking the signing key against the published release')
-  const rule = await keyRule(c)
+  const rule = await keyRule(c, version)
   if (rule.problem || !rule.expectedKeyId) {
     out.problems([rule.problem ?? 'the signing key could not be checked'])
     return 1
@@ -397,8 +413,8 @@ async function cmdRelease(c: Ctx, version: string): Promise<number> {
   else {
     for (const command of config.preflight) {
       out.step(`Preflight: ${command}`)
-      const { cmd, args } = shellCommand(deps.platform, command)
-      const r = await deps.run(cmd, args, { cwd: c.cwd, inherit: true })
+      const { cmd, args, verbatim } = shellCommand(deps.platform, command)
+      const r = await deps.run(cmd, args, { cwd: c.cwd, inherit: true, ...(verbatim ? { verbatim } : {}) })
       if (r.code !== 0) {
         out.problems([`preflight command failed (exit code ${r.code}): ${command}`])
         return 1
@@ -427,13 +443,16 @@ async function cmdBuild(c: Ctx): Promise<number> {
   if (platforms.windows && config.build.windows === undefined) problems.push('"build.windows" is not set in the config')
   if (platforms.linux && config.build.linux === undefined) problems.push('"build.linux" is not set in the config')
   problems.push(...platformProblems(c, platforms).filter(p => !explicit || !p.startsWith('nothing')))
+  // Linux builds from the commit, Windows from the working tree: both must be the same code.
+  const dirty = await uncommittedProblem(deps)
+  if (dirty) problems.push(dirty)
   if (platforms.linux && (await deps.run('docker', ['info'])).code !== 0) problems.push('Docker is not running')
   if (problems.length > 0) {
     out.problems(problems)
     return 1
   }
   out.step(`Checking the signing key for v${version}`)
-  const rule = await keyRule(c)
+  const rule = await keyRule(c, version)
   if (rule.problem || !rule.expectedKeyId) {
     out.problems([rule.problem ?? 'the signing key could not be checked'])
     return 1
