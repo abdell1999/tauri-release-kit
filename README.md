@@ -51,8 +51,8 @@ The file is `tauri-release.config.json` at the app repo root. Unknown keys are e
 | `requireBranch` | `main` | Releases are only made from this branch. |
 | `requireInSyncWithRemote` | `true` | Require the branch to equal its upstream (after `git fetch`). |
 | `versionFiles` | `["package.json"]` | Files that carry the app version. `tauriConf` and the `Cargo.toml` next to it are always included. |
-| `preflight` | `[]` | Commands `release` runs before building (tests, lint). Each runs through the shell at the repo root and must exit with 0. |
-| `build.windows` | not set | Command that builds the signed Windows installers, run on the host at the repo root. |
+| `preflight` | `[]` | Commands `release` runs before building (tests, lint). Each runs through the shell at the repo root (`sh -c`, or `cmd.exe /d /s /c "<command>"` on Windows, so quotes inside the command reach it as written) and must exit with 0. |
+| `build.windows` | not set | Command that builds the signed Windows installers, run on the host at the repo root through the shell, like `preflight`. |
 | `build.linux` | not set | Linux build in Docker, see below. |
 | `env` | `{}` | Extra environment variables (name and value) for the builds. They are passed to Docker as names only. |
 | `bundleDir` | from `cargo metadata` | Folder with the Tauri bundles (`.../release/bundle`). Set it only if `cargo metadata` cannot find it. |
@@ -104,16 +104,16 @@ tauri-release-kit <command> [options]
 | `init` | Write a starter `tauri-release.config.json`. |
 | `check [<version>]` | Run every check and change nothing. |
 | `bump <version>` | Set the version in every version file, update `Cargo.lock` (`cargo update -p <crate> --offline`, only when it edited `Cargo.toml`) and commit `chore: release v<version>`. Does nothing if the files already have that version. |
-| `build [--windows] [--linux]` | Build and sign the installers into `release-out/v<version>/`. The version comes from `tauri.conf.json`. Without flags it builds every configured platform that can run here (Windows only on Windows). |
-| `manifest` | Write `release-out/v<version>/latest.json` from the installers there. |
-| `publish` | Tag, push and create (or update) the GitHub release. |
+| `build [--windows] [--linux]` | Build and sign the installers into `release-out/v<version>/`. The version comes from `tauri.conf.json`. Without flags it builds every configured platform that can run here (Windows only on Windows). Refuses to start with uncommitted changes in tracked files. Deletes `release-out/v<version>/latest.json`, which no longer matches the new installers. |
+| `manifest` | Write `release-out/v<version>/latest.json` from the installers of the platforms listed in `build.json`. Refuses if `build.json` was made from another commit than `HEAD`. |
+| `publish` | Tag, push and create (or update) the GitHub release with the installers of the platforms listed in `build.json` and `latest.json`. |
 | `release <version>` | `check`, `bump`, preflight, `build`, `manifest` and `publish` in one go. |
 
-Versions are plain `MAJOR.MINOR.PATCH`: no leading `v`, no leading zeros, no `-prerelease` or `+build` suffix (`release`, `check` and `bump` reject them). `build`, `manifest` and `publish` take no version: they read it from `tauri.conf.json` and reject a positional one. Exit code: 0 success, 1 a check or step failed, 2 usage error.
+Versions are plain `MAJOR.MINOR.PATCH`: no leading `v`, no leading zeros, no `-prerelease` or `+build` suffix (`release`, `check` and `bump` reject them). `build`, `manifest` and `publish` take no version: they read it from `tauri.conf.json`, reject a positional one, and stop if the version in `tauri.conf.json` is not plain `MAJOR.MINOR.PATCH`. Exit code: 0 success, 1 a check or step failed, 2 usage error.
 
 | Option | Applies to | Meaning |
 | --- | --- | --- |
-| `--dry-run` | `release`, `bump`, `publish` | Show the plan and change nothing. No password is asked. On `build` and `manifest` it is a usage error: `build` itself is the rehearsal, it only writes to `release-out/`. On `init` too, since `init` only writes the config file. |
+| `--dry-run` | `release`, `bump`, `publish` | Show the plan and change nothing. No password is asked. `release --dry-run` still runs the checks, including `git fetch` and `git fetch --tags`; those only update your local remote-tracking refs and tags, never your branch or working tree. On `build` and `manifest` it is a usage error: `build` itself is the rehearsal, it only writes to `release-out/`. On `init` too, since `init` only writes the config file. |
 | `--skip-preflight` | `release` | Do not run the `preflight` commands. |
 | `--skip-windows` | `release`, `check` | Do not build Windows installers. |
 | `--skip-linux` | `release`, `check` | Do not build Linux packages. |
@@ -121,7 +121,7 @@ Versions are plain `MAJOR.MINOR.PATCH`: no leading `v`, no leading zeros, no `-p
 | `--notes-file <md>` | `manifest`, `publish`, `release` | Release notes. They are also the `notes` of `latest.json`. Without it GitHub generates the notes and `notes` is empty. |
 | `--key <path>` | `check`, `build`, `release` | Signing key to use instead of `signing.key`. |
 | `--previous-ref <ref>` | `check`, `build`, `release` | Commit of the published version, when its tag is not in this repo (see the key rule). |
-| `--merge <latest.json\|auto>` | `manifest` | Add the platforms of an existing `latest.json`. `auto` downloads the one already published for this version. |
+| `--merge <latest.json\|auto>` | `manifest` | Add the platforms of an existing `latest.json` of the same version. `auto` downloads the one already published for this version. The merged entries must be signed with the key of the build, and when there is no `--notes-file` the merged `notes` are kept. |
 | `--base-url <url>` | `manifest` | Download URL base instead of the GitHub release. |
 | `--allow-test-build` | `manifest` | Accept the placeholder updater pubkey (`REPLACE_WITH_UPDATER_PUBLIC_KEY`) for a local test. |
 | `--yes`, `-y` | `publish`, `release` | Do not ask for confirmation. |
@@ -145,6 +145,8 @@ Prereleases are never published. Nothing is published while any check reports a 
 
 Everything goes to `release-out/v<version>/`: `windows/` and `linux/` with the installers and their `.sig` files, `latest.json`, and `build.json` (the commit, key id and files of the build). Add `release-out/` to `.gitignore`.
 
+`build.json` decides what is released. `manifest` and `publish` only use the platforms it lists, never whatever else is in the folder. Building one platform of the same version and commit keeps the other in `build.json`; building from another commit replaces the record and deletes the folders of the platforms not rebuilt, so installers of an older commit can never be published. Every build deletes `latest.json`, and `publish` checks that each signature in `latest.json` is the one in the `.sig` next to the installer it points at (`latest.json is stale: run manifest` otherwise).
+
 Only installers whose file name contains the version are used, so older installers in the Tauri bundle folder are ignored. Download URLs replace spaces in file names with dots, the way GitHub stores uploaded assets. The `latest.json` platform entries are:
 
 | File | Updater platforms |
@@ -163,6 +165,7 @@ So before building, the tool reads the published `latest.json` (`https://github.
 
 - If the tag of the previous version is not in this repo (you published from another machine and never pushed it), the tool stops and asks for `--previous-ref <ref>`: any commit whose `tauri.conf.json` is the published one. It never falls back to the current config.
 - If nothing is published yet (first release), the signing key must match the pubkey in the current `tauri.conf.json`.
+- If the published version is the one you are building (adding a platform to it later), its own tag is the reference. That is only wrong after a rotation: the transitional release carries the new pubkey but was signed with the old key, so the tool stops, says `v<version> is already published`, and asks for `--previous-ref` pointing at the tag of the version published before it.
 
 ### Rotating the key
 
@@ -195,21 +198,21 @@ Every step can be repeated. A rerun continues where the failure stopped:
 
 - `release <version>` again: version files that already have the version are left alone and the bump commit is not repeated. If the bump commit is the only commit ahead of upstream (the push failed), that is accepted, because publishing pushes it.
 - A tag `v<version>` on the same commit is reused. A tag on another commit stops the run and names the fix.
-- If the GitHub release already exists, `publish` uploads the files with `--clobber` instead of creating it.
+- If the GitHub release already exists, `publish` uploads the files with `--clobber` instead of creating it. If it is a draft (an interrupted `gh release create` can leave one), `publish` uploads the files and then publishes the draft as latest (`gh release edit --draft=false --latest`). The plan says so.
 - `build.json` keeps the platforms already built for the same version and commit, so building one platform later does not forget the other.
-- `publish` refuses if `HEAD` is not the commit the build was made from, or if tracked files have uncommitted changes (the installers would not match the tagged commit).
+- `publish` refuses if `HEAD` is not the commit the build was made from, if tracked files have uncommitted changes (the installers would not match the tagged commit), if `HEAD` is detached or on another branch than `requireBranch` (it pushes the branch), or if `latest.json` is stale.
 
 To add a platform to a release that is already published (for example Linux after Windows):
 
 ```sh
 tauri-release-kit release 1.2.0 --skip-linux
-# later
+# later, with HEAD still at the release commit, on requireBranch
 tauri-release-kit build --linux
 tauri-release-kit manifest --merge auto
 tauri-release-kit publish
 ```
 
-`--merge auto` takes the platforms of the published `latest.json` and adds the new ones, so the manifest ends up with both.
+`--merge auto` takes the platforms of the published `latest.json` and adds the new ones, so the manifest ends up with both. `HEAD` must still be the commit tagged `v1.2.0`: `publish` refuses a tag on another commit. `--previous-ref` is needed only if 1.2.0 was the transitional release of a key rotation (see the key rule): then build with the old key and point at the tag published before it, for example `tauri-release-kit build --linux --key ~/.tauri/old.key --previous-ref v1.1.0`.
 
 ## Try it first
 
