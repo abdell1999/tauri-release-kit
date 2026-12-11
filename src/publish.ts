@@ -1,5 +1,5 @@
 import { outDir, readBuildRecord, readProductName } from './build.js'
-import { tagProblem } from './checks.js'
+import { NOT_A_GIT_REPO, tagProblem } from './checks.js'
 import type { ReleaseConfig } from './config.js'
 import type { Deps, RunResult } from './deps.js'
 
@@ -27,6 +27,14 @@ async function installerFiles(deps: Deps, dir: string): Promise<string[]> {
   }
 }
 
+/** releaseTitle with {version} and {productName} filled in; productName is read only when used. */
+export async function releaseTitle(config: ReleaseConfig, version: string, deps: Deps): Promise<string> {
+  const title = config.releaseTitle.replaceAll('{version}', version)
+  if (!title.includes('{productName}')) return title
+  const name = await readProductName(config, deps)
+  return title.replaceAll('{productName}', () => name)
+}
+
 export async function planPublish(
   config: ReleaseConfig,
   version: string,
@@ -37,7 +45,7 @@ export async function planPublish(
   if (!record) return { problems: [`no build found for v${version} (${outDir(version)}/build.json is missing): run build first`] }
 
   const head = await deps.run('git', ['rev-parse', 'HEAD'])
-  if (head.code !== 0) return { problems: ['this folder is not a git repository'] }
+  if (head.code !== 0) return { problems: [NOT_A_GIT_REPO] }
   const commit = record.commit.trim()
   if (head.stdout.trim() !== commit) {
     return { problems: [`the build was made from ${short(commit)} but HEAD is ${short(head.stdout)}: build again`] }
@@ -45,6 +53,11 @@ export async function planPublish(
 
   const problems: string[] = []
   const branch = (await deps.run('git', ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim()
+
+  const status = await deps.run('git', ['status', '--porcelain', '--untracked-files=no'])
+  if (status.stdout.trim() !== '') {
+    problems.push('uncommitted changes in tracked files: the build would not match the tagged commit. Commit or stash them, then build again')
+  }
 
   const tagBad = await tagProblem(deps, version, commit)
   if (tagBad) problems.push(tagBad)
@@ -62,14 +75,11 @@ export async function planPublish(
     problems.push(`notes file not found: ${o.notesFile}`)
   }
 
-  let title = config.releaseTitle.replaceAll('{version}', version)
-  if (title.includes('{productName}')) {
-    try {
-      const name = await readProductName(config, deps)
-      title = title.replaceAll('{productName}', () => name)
-    } catch (e) {
-      problems.push(e instanceof Error ? e.message : String(e))
-    }
+  let title = ''
+  try {
+    title = await releaseTitle(config, version, deps)
+  } catch (e) {
+    problems.push(e instanceof Error ? e.message : String(e))
   }
 
   if (problems.length > 0) return { problems }

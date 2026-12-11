@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseConfig, type ReleaseConfig } from '../src/config.js'
-import { describePlan, planPublish, publish } from '../src/publish.js'
+import { describePlan, planPublish, publish, releaseTitle } from '../src/publish.js'
 import { fakeDeps, type FakeDeps } from './fakeDeps.js'
 
 const COMMIT = 'a'.repeat(40)
@@ -182,5 +182,22 @@ describe('planPublish title', () => {
     const r = await planPublish(c!, '1.2.3', deps, {})
     expect(r.problems).toEqual([])
     expect(r.plan?.title).toBe('v1.2.3')
+  })
+})
+
+describe('planPublish clean tree', () => {
+  it('uncommitted changes stop publish: the build would not match the tagged commit', async () => {
+    const deps = setup()
+    deps.responses['git status --porcelain --untracked-files=no'] = { stdout: ' M src/main.ts\n' }
+    const r = await planPublish(config(), '1.2.3', deps, {})
+    expect(r.plan).toBeUndefined()
+    expect(r.problems.join('\n')).toMatch(/uncommitted changes/)
+  })
+})
+
+describe('releaseTitle', () => {
+  it('fills version and productName', async () => {
+    const deps = setup()
+    expect(await releaseTitle(config(), '1.2.3', deps)).toBe('My App v1.2.3')
   })
 })

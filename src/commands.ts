@@ -1,14 +1,14 @@
 import { createRequire } from 'node:module'
 import { posix } from 'node:path'
 import type { Flags } from './args.js'
-import { buildLinux, buildWindows, outDir, readBuildRecord, readProductName, shellCommand, writeBuildRecord, type BuildRecord } from './build.js'
-import { repoChecks, tagProblem, versionChecks } from './checks.js'
+import { buildLinux, buildWindows, outDir, readBuildRecord, readTauriConfJson, shellCommand, writeBuildRecord, type BuildRecord } from './build.js'
+import { NOT_A_GIT_REPO, NOT_IN_SYNC, repoChecks, tagProblem, versionChecks } from './checks.js'
 import { CONFIG_FILE, expandHome, parseConfig, type ReleaseConfig } from './config.js'
 import type { Deps } from './deps.js'
 import { initConfig } from './init.js'
 import { checkKeyRule } from './keyRule.js'
 import { buildLatestJson, collectAssets, mergeLatestJson, placeholderPubkeyProblem, wrongKeyAssets, type LatestJson } from './manifest.js'
-import { planPublish, publish } from './publish.js'
+import { describePlan, planPublish, publish, releaseTitle } from './publish.js'
 import { loadSigningEnv, redact, type SigningEnv } from './signing.js'
 import { bump, isSemver } from './versions.js'
 
@@ -25,7 +25,7 @@ export const USAGE = [
   '  release <version>            check, bump, preflight, build, manifest and publish',
   '',
   'Options:',
-  '  --dry-run                    release/bump: show the plan, change nothing',
+  '  --dry-run                    release/bump/publish: show the plan, change nothing',
   '  --skip-preflight             release: do not run the preflight commands',
   '  --skip-windows               release: do not build Windows installers',
   '  --skip-linux                 release/check: do not build Linux packages',
@@ -73,6 +73,8 @@ function packageVersion(): string {
   return pkg.version
 }
 
+const PLAIN_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+
 function versionArg(positional: string[], required: boolean): string | undefined {
   if (positional.length > 1) throw new UsageError(`unexpected argument "${positional[1]}"`)
   const version = positional[0]
@@ -80,7 +82,10 @@ function versionArg(positional: string[], required: boolean): string | undefined
     if (required) throw new UsageError('this command needs a version, e.g. 1.2.3')
     return undefined
   }
-  if (!isSemver(version)) throw new UsageError(`"${version}" is not a valid version (expected MAJOR.MINOR.PATCH, no leading "v")`)
+  // Plain releases only: publish marks the release --latest, so a prerelease would reach every updater user.
+  if (!isSemver(version) || !PLAIN_VERSION.test(version)) {
+    throw new UsageError(`"${version}" is not a release version: use plain MAJOR.MINOR.PATCH (no leading "v", no leading zeros, no -prerelease or +build suffix)`)
+  }
   return version
 }
 
@@ -100,28 +105,20 @@ async function loadConfig(deps: Deps, cwd: string): Promise<{ config?: ReleaseCo
   return parseConfig(raw, deps.homeDir)
 }
 
-async function readTauriConf(c: Ctx): Promise<{ version?: unknown; plugins?: { updater?: { pubkey?: unknown } } }> {
-  try {
-    return JSON.parse(await c.deps.readFile(c.config.tauriConf)) as { version?: unknown }
-  } catch {
-    throw new Error(`${c.config.tauriConf} cannot be read as JSON.`)
-  }
-}
-
 async function tauriVersion(c: Ctx): Promise<string> {
-  const version = (await readTauriConf(c)).version
+  const version = (await readTauriConfJson(c.config, c.deps)).version
   if (typeof version !== 'string' || version === '') throw new Error(`${c.config.tauriConf} has no "version".`)
   return version
 }
 
 async function currentPubkey(c: Ctx): Promise<string | undefined> {
-  const pubkey = (await readTauriConf(c)).plugins?.updater?.pubkey
+  const pubkey = (await readTauriConfJson(c.config, c.deps)).plugins?.updater?.pubkey
   return typeof pubkey === 'string' ? pubkey : undefined
 }
 
 async function headCommit(deps: Deps): Promise<string> {
   const r = await deps.run('git', ['rev-parse', 'HEAD'])
-  if (r.code !== 0) throw new Error('this folder is not a git repository')
+  if (r.code !== 0) throw new Error(NOT_A_GIT_REPO)
   return r.stdout.trim()
 }
 
@@ -143,17 +140,6 @@ async function keyRule(c: Ctx): Promise<{ expectedKeyId?: string; problem?: stri
   if (!r.ok) return { problem: r.problem }
   if (r.notice) c.out.info(`! ${r.notice}`)
   return { expectedKeyId: r.expectedKeyId }
-}
-
-async function title(c: Ctx, version: string): Promise<string> {
-  const t = c.config.releaseTitle.replaceAll('{version}', version)
-  if (!t.includes('{productName}')) return t
-  try {
-    const name = await readProductName(c.config, c.deps)
-    return t.replaceAll('{productName}', () => name)
-  } catch {
-    return t
-  }
 }
 
 /** Loads the signing key (asks the password once), runs the builds and writes build.json. */
@@ -257,6 +243,11 @@ async function publishStep(c: Ctx, version: string): Promise<number> {
     c.out.problems(problems)
     return 1
   }
+  if (c.flags.dryRun) {
+    c.out.step('Dry run: nothing is tagged, pushed or published')
+    for (const line of describePlan(plan)) c.out.info(line)
+    return 0
+  }
   c.out.step(`Publishing ${plan.tag} to ${plan.publicRepo}`)
   await publish(plan, c.deps, { yes: c.flags.yes })
   return 0
@@ -292,19 +283,21 @@ async function printReleasePlan(c: Ctx, version: string, p: Platforms): Promise<
   out.info(p.linux ? `Build Linux in Docker: ${config.build.linux!.command}` : 'Build Linux: skipped')
   out.info(`Manifest: ${outDir(version)}/latest.json, downloads from https://github.com/${config.publicRepo}/releases/download/v${version}`)
   out.info(`Tag v${version}, then push ${config.requireBranch} and v${version} to origin`)
-  out.info(`Release "${await title(c, version)}" in ${config.publicRepo} (target ${config.releaseTarget}, latest)`)
+  out.info(`Release "${await releaseTitle(config, version, c.deps)}" in ${config.publicRepo} (target ${config.releaseTarget}, latest)`)
   out.info(c.flags.notesFile ? `Notes from ${c.flags.notesFile}` : 'Notes generated by GitHub')
 }
 
 async function cmdCheck(c: Ctx, version: string | undefined): Promise<number> {
   const { config, deps } = c
-  const problems = await repoChecks(config, deps, {
+  // Same platform rule as release; "nothing to build" is not a check problem.
+  const problems = platformProblems(c, releasePlatforms(c)).filter(p => !p.startsWith('nothing'))
+  problems.push(...await repoChecks(config, deps, {
     ...(version !== undefined ? { version } : {}),
     linux: config.build.linux !== undefined && !c.flags.skipLinux,
     publish: true,
     keyPath: c.keyPath,
-  })
-  if (version !== undefined && !problems.includes('this folder is not a git repository')) {
+  }))
+  if (version !== undefined && !problems.includes(NOT_A_GIT_REPO)) {
     const tag = await tagProblem(deps, version, await headCommit(deps))
     if (tag) problems.push(tag)
   }
@@ -321,8 +314,6 @@ async function cmdCheck(c: Ctx, version: string | undefined): Promise<number> {
   return 0
 }
 
-const NOT_IN_SYNC = 'your branch is not in sync with its remote: pull or push first'
-
 /**
  * A rerun after a failed push: HEAD is this version's bump commit, right on top of the upstream.
  * Publishing pushes exactly that commit, so being one commit ahead is expected.
@@ -333,6 +324,18 @@ async function onlyBumpAhead(deps: Deps, version: string): Promise<boolean> {
   const parent = await deps.run('git', ['rev-parse', 'HEAD~1'])
   const upstream = await deps.run('git', ['rev-parse', '@{u}'])
   return parent.code === 0 && upstream.code === 0 && parent.stdout.trim() === upstream.stdout.trim()
+}
+
+/** Files named by flags that must exist before anything changes. */
+async function inputFileProblems(c: Ctx): Promise<string[]> {
+  const problems: string[] = []
+  if (c.flags.notesFile !== undefined && !await c.deps.exists(c.flags.notesFile)) {
+    problems.push(`notes file not found: ${c.flags.notesFile}`)
+  }
+  if (c.flags.merge !== undefined && c.flags.merge !== 'auto' && !await c.deps.exists(c.flags.merge)) {
+    problems.push(`latest.json to merge not found: ${c.flags.merge} (--merge)`)
+  }
+  return problems
 }
 
 async function cmdRelease(c: Ctx, version: string): Promise<number> {
@@ -346,7 +349,8 @@ async function cmdRelease(c: Ctx, version: string): Promise<number> {
     problems.splice(problems.indexOf(NOT_IN_SYNC), 1)
     out.info(`  already done: commit "chore: release v${version}" (not pushed yet, publish pushes it)`)
   }
-  if (!problems.includes('this folder is not a git repository')) {
+  problems.push(...await inputFileProblems(c))
+  if (!problems.includes(NOT_A_GIT_REPO)) {
     const tag = await tagProblem(deps, version, await headCommit(deps))
     if (tag) problems.push(tag)
   }
@@ -452,7 +456,11 @@ export async function runCommand(command: string, positional: string[], flags: F
     if (command === 'version') { deps.log(packageVersion()); return 0 }
     if (!COMMANDS.includes(command)) return usage(deps, `unknown command "${command}"`)
 
+    if (flags.dryRun && (command === 'build' || command === 'manifest')) {
+      throw new UsageError(`--dry-run does not apply to ${command}: build itself is the rehearsal (it builds into release-out/ and publishes nothing); use release --dry-run or publish --dry-run to see a plan`)
+    }
     if (command === 'init') {
+      if (flags.dryRun) throw new UsageError('--dry-run does not apply to init: init only writes tauri-release.config.json, and never over an existing one')
       noArgs(positional)
       const path = await initConfig(deps, cwd)
       out.step(`Wrote ${path}: fill in publicRepo and signing.key, then run tauri-release-kit check`)

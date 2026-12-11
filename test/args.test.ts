@@ -20,6 +20,10 @@ describe('parseArgs', () => {
     expect(parseArgs(['manifest', '--merge', '--yes']).problems.join('\n')).toContain('--merge')
   })
 
+  it('--dry-run sets dryRun', () => {
+    expect(parseArgs(['publish', '--dry-run']).flags.dryRun).toBe(true)
+  })
+
   it('--help and --version become commands', () => {
     expect(parseArgs(['--help']).command).toBe('help')
     expect(parseArgs([]).command).toBe('help')

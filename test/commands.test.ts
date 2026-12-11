@@ -153,6 +153,15 @@ describe('release', () => {
     expect(built(events)).toBe(false)
   })
 
+  it('a prerelease or build suffix is a usage error with no side effects', async () => {
+    for (const v of ['1.2.3-beta.1', '1.2.3+build.5', '01.2.3']) {
+      const { deps, events } = setup()
+      expect(await run(deps, ['release', v, '--yes'])).toBe(2)
+      expect(events).toEqual([])
+      expect(deps.logs.join('\n')).toContain('MAJOR.MINOR.PATCH')
+    }
+  })
+
   it('an invalid version is a usage error', async () => {
     const { deps, events } = setup()
     expect(await run(deps, ['release', 'v1.1.0'])).toBe(2)
@@ -188,6 +197,57 @@ describe('release', () => {
     const out = deps.logs.join('\n')
     expect(out).toContain('✗ ')
     expect(out).not.toContain('hunter2')
+  })
+})
+
+describe('dry run and early checks', () => {
+  it('publish --dry-run --yes shows the plan and makes no tag, push or gh call', async () => {
+    const { deps, events } = setup()
+    const conf = JSON.parse(deps.files.get(CONF)!)
+    conf.version = '1.1.0'
+    deps.files.set(CONF, JSON.stringify(conf))
+    deps.files.set(`${OUT}/build.json`, JSON.stringify({ version: '1.1.0', commit: COMMIT, keyId: 'K', platforms: { windows: ['x'] } }))
+    deps.files.set(`${OUT}/windows/My App_1.1.0_x64-setup.exe`, 'exe')
+    deps.files.set(`${OUT}/latest.json`, '{}')
+    expect(await run(deps, ['publish', '--dry-run', '--yes'])).toBe(0)
+    expect(events.some(e => e.startsWith('git tag') || e.startsWith('git push') || e.startsWith('gh release create') || e.startsWith('gh release upload'))).toBe(false)
+    expect(deps.logs.join('\n')).toContain('Create release "My App v1.1.0"')
+  })
+
+  it('build --dry-run is a usage error and asks no password', async () => {
+    const { deps, events } = setup()
+    expect(await run(deps, ['build', '--dry-run'])).toBe(2)
+    expect(events).not.toContain('prompt')
+    expect(built(events)).toBe(false)
+    expect(deps.logs.join('\n')).toMatch(/build itself is the rehearsal/)
+  })
+
+  it('manifest and init --dry-run are usage errors', async () => {
+    const { deps } = setup()
+    expect(await run(deps, ['manifest', '--dry-run'])).toBe(2)
+    expect(await run(deps, ['init', '--dry-run'])).toBe(2)
+    expect(deps.logs.join('\n')).toMatch(/init only writes/)
+  })
+
+  it('a missing notes file stops release --dry-run before anything', async () => {
+    const { deps } = setup()
+    expect(await run(deps, ['release', '1.1.0', '--dry-run', '--notes-file', 'NOTES.md'])).toBe(1)
+    expect(deps.logs.join('\n')).toContain('✗ notes file not found: NOTES.md')
+  })
+
+  it('a missing --merge file stops release before bump', async () => {
+    const { deps, events } = setup()
+    expect(await run(deps, ['release', '1.1.0', '--yes', '--merge', 'old.json'])).toBe(1)
+    expect(deps.logs.join('\n')).toContain('old.json')
+    expect(events.some(e => e.startsWith('write ') || e.startsWith('git commit'))).toBe(false)
+  })
+
+  it('check reports Windows on a non-Windows host', async () => {
+    const { deps } = setup({ platform: 'linux' })
+    expect(await run(deps, ['check'])).toBe(1)
+    expect(deps.logs.join('\n')).toContain('--skip-windows')
+    deps.logs.length = 0
+    expect(await run(deps, ['check', '--skip-windows'])).toBe(0)
   })
 })
 

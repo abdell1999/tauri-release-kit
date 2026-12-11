@@ -40,9 +40,10 @@ function appSlug(productName: string): string {
   return productName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'app'
 }
 
-type TauriConf = { productName?: unknown; bundle?: { targets?: unknown } }
+export type TauriConf = { productName?: unknown; version?: unknown; bundle?: { targets?: unknown }; plugins?: { updater?: { pubkey?: unknown } } }
 
-async function readConfJson(config: ReleaseConfig, deps: Deps): Promise<TauriConf> {
+/** tauriConf parsed as JSON; throws a readable error when it cannot be read. */
+export async function readTauriConfJson(config: ReleaseConfig, deps: Deps): Promise<TauriConf> {
   try {
     return JSON.parse(await deps.readFile(config.tauriConf)) as TauriConf
   } catch {
@@ -58,11 +59,11 @@ function productNameOf(conf: TauriConf, config: ReleaseConfig): string {
 
 /** productName from tauriConf; throws when the file cannot be read or has none. */
 export async function readProductName(config: ReleaseConfig, deps: Deps): Promise<string> {
-  return productNameOf(await readConfJson(config, deps), config)
+  return productNameOf(await readTauriConfJson(config, deps), config)
 }
 
 async function readTauriConf(config: ReleaseConfig, deps: Deps): Promise<{ productName: string; packages: string[] }> {
-  const conf = await readConfJson(config, deps)
+  const conf = await readTauriConfJson(config, deps)
   const name = productNameOf(conf, config)
   const targets = conf.bundle?.targets
   if (!Array.isArray(targets)) return { productName: name, packages: LINUX_PACKAGES }

@@ -59,3 +59,17 @@ describe('parseConfig TODO placeholders', () => {
     expect(problems.some((p) => p.includes('signing.key'))).toBe(true)
   })
 })
+
+describe('parseConfig build.linux.packageManager', () => {
+  it('accepts pnpm and npm, with or without a version', () => {
+    for (const pm of ['pnpm', 'pnpm@9.12.2', 'npm', 'npm@10.8.0']) {
+      expect(parseConfig({ ...base, build: { linux: { command: 'x', packageManager: pm } } }, '/h').problems).toEqual([])
+    }
+  })
+  it('rejects what the container script cannot install', () => {
+    for (const pm of ['yarn', 'yarn@4.1.0', 'bun', 'pnpmx']) {
+      const { problems } = parseConfig({ ...base, build: { linux: { command: 'x', packageManager: pm } } }, '/h')
+      expect(problems.join('\n')).toContain('build.linux.packageManager')
+    }
+  })
+})

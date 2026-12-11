@@ -120,6 +120,10 @@ export function parseConfig(raw: unknown, homeDir: string): { config?: ReleaseCo
           if (env.some((e) => e.includes('='))) {
             problems.push('"build.linux.env" holds variable names only (no NAME=value); values are read from the environment.')
           }
+          const pm = l.packageManager
+          if (pm !== undefined && typeof pm === 'string' && pm.trim() !== '' && !/^(pnpm|npm)(@\S+)?$/.test(pm)) {
+            problems.push('"build.linux.packageManager" must be pnpm or npm (optionally with a version, e.g. pnpm@9.12.2): the Linux build installs with pnpm install or npm ci only.')
+          }
           build.linux = {
             command: typeof command === 'string' ? command : '',
             packageManager: str(l, 'packageManager', 'npm', p, problems),

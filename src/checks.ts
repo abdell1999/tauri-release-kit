@@ -6,6 +6,9 @@ import { readVersions, versionMismatchProblems } from './versions.js'
 
 export interface CheckOptions { version?: string; linux: boolean; publish: boolean; keyPath: string }
 
+export const NOT_A_GIT_REPO = 'this folder is not a git repository'
+export const NOT_IN_SYNC = 'your branch is not in sync with its remote: pull or push first'
+
 const firstLine = (text: string): string => text.trim().split('\n')[0] ?? ''
 const short = (sha: string): string => sha.trim().slice(0, 7)
 
@@ -20,7 +23,7 @@ async function remoteProblems(deps: Deps): Promise<string[]> {
   if (upstream.code !== 0) return ['the branch has no upstream: run git push -u origin <branch>']
   const head = await git(deps, ['rev-parse', 'HEAD'])
   if (head.stdout.trim() !== upstream.stdout.trim()) {
-    return ['your branch is not in sync with its remote: pull or push first']
+    return [NOT_IN_SYNC]
   }
   return []
 }
@@ -52,7 +55,7 @@ async function pubkeyProblems(config: ReleaseConfig, deps: Deps): Promise<string
 /** Everything that must hold before a release starts. Collects all problems, each naming its fix. */
 export async function repoChecks(config: ReleaseConfig, deps: Deps, o: CheckOptions): Promise<string[]> {
   const branch = await git(deps, ['rev-parse', '--abbrev-ref', 'HEAD'])
-  if (branch.code !== 0) return ['this folder is not a git repository']
+  if (branch.code !== 0) return [NOT_A_GIT_REPO]
 
   const problems: string[] = []
   const current = branch.stdout.trim()

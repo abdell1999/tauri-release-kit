@@ -61,7 +61,10 @@ function buildCommand(pm: string, appDir: string, rootPkg: Record<string, unknow
   const rootScript = buildScript(rootPkg)
   if (rootScript) return `${pm} run ${rootScript}`
   const appScript = appDir === '.' ? null : buildScript(appPkg)
-  if (appScript) return pm === 'npm' ? `npm --prefix ${appDir} run ${appScript}` : `${pm} --dir ${appDir} run ${appScript}`
+  if (appScript) {
+    const dirFlag = pm === 'npm' ? '--prefix' : pm === 'pnpm' ? '--dir' : '--cwd'
+    return `${pm} ${dirFlag} ${appDir} run ${appScript}`
+  }
   return `${pm === 'npm' ? 'npx' : pm} tauri build`
 }
 
@@ -79,6 +82,7 @@ export async function initConfig(deps: Deps, cwd: string): Promise<string> {
   const command = buildCommand(pm.name, appDir, rootPkg, appPkg)
 
   // Only files that carry a version: bump refuses a package.json without one.
+  const linuxReady = pm.name === 'pnpm' || pm.name === 'npm'
   const versionFiles: string[] = []
   if (typeof rootPkg?.version === 'string') versionFiles.push('package.json')
   if (appPkgPath && appPkg && typeof appPkg.version === 'string') versionFiles.push(appPkgPath)
@@ -94,11 +98,13 @@ export async function initConfig(deps: Deps, cwd: string): Promise<string> {
     preflight: [],
     build: {
       windows: command,
-      linux: { command, packageManager: pm.spec, node: '22', rust: 'stable', aptPackages: [], env: [] },
+      // The container installs with pnpm or npm ci only.
+      ...(linuxReady ? { linux: { command, packageManager: pm.spec, node: '22', rust: 'stable', aptPackages: [], env: [] } } : {}),
     },
     env: {},
     signing: { key: 'TODO: path to your Tauri signing key, e.g. ~/.tauri/app.key' },
   }
   await deps.writeFile(path, JSON.stringify(config, null, 2) + '\n')
+  if (!linuxReady) deps.log(`Note: no build.linux written: the Linux build needs pnpm or npm, and this repo uses ${pm.name}.`)
   return path
 }

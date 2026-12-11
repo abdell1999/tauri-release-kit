@@ -29,7 +29,7 @@ Run it from the root of the app repo:
 npx tauri-release-kit init
 ```
 
-`init` writes a starter `tauri-release.config.json`. It never overwrites an existing one. It finds `src-tauri/tauri.conf.json` (or the first `apps/*/src-tauri/tauri.conf.json`), detects the package manager from the lockfile and picks a build command (a `tauri:build` script, or any script that runs `tauri build`, or `<pm> tauri build`). Fill in `publicRepo` and `signing.key`, then run `check`.
+`init` writes a starter `tauri-release.config.json`. It never overwrites an existing one. It finds `src-tauri/tauri.conf.json` (or the first `apps/*/src-tauri/tauri.conf.json`), detects the package manager from the lockfile and picks a build command (a `tauri:build` script, or any script that runs `tauri build`, or `<pm> tauri build`). The Linux build installs dependencies with pnpm or `npm ci` only, so with Yarn or Bun `init` writes no `build.linux` and says so. Fill in `publicRepo` and `signing.key`, then run `check`.
 
 Add the output folder to `.gitignore`:
 
@@ -62,7 +62,7 @@ The file is `tauri-release.config.json` at the app repo root. Unknown keys are e
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `command` | none, required | Build command, run inside the container at the repo root. |
-| `packageManager` | `npm` | `pnpm`, `pnpm@9.12.2`, or `npm`. |
+| `packageManager` | `npm` | `pnpm`, `pnpm@9.12.2`, `npm` or `npm@10.8.0`. Anything else (Yarn, Bun) is a config error. |
 | `node` | `22` | Node.js major version in the image. |
 | `rust` | `stable` | Rust toolchain in the image. |
 | `aptPackages` | `[]` | Extra apt packages to bake into the image. |
@@ -113,7 +113,7 @@ Versions are `MAJOR.MINOR.PATCH` with no leading `v`. Exit code: 0 success, 1 a 
 
 | Option | Applies to | Meaning |
 | --- | --- | --- |
-| `--dry-run` | `release`, `bump` | Show the plan and change nothing. No password is asked. |
+| `--dry-run` | `release`, `bump`, `publish` | Show the plan and change nothing. No password is asked. On `build` and `manifest` it is a usage error: `build` itself is the rehearsal, it only writes to `release-out/`. On `init` too, since `init` only writes the config file. |
 | `--skip-preflight` | `release` | Do not run the `preflight` commands. |
 | `--skip-windows` | `release` | Do not build Windows installers. |
 | `--skip-linux` | `release`, `check` | Do not build Linux packages. |
@@ -130,7 +130,7 @@ Versions are `MAJOR.MINOR.PATCH` with no leading `v`. Exit code: 0 success, 1 a 
 
 ### What `release` does, in order
 
-1. Checks the repo: required branch, no uncommitted changes in tracked files, branch in sync with its remote, Docker running (if Linux is built), `gh` signed in, signing key file and its `.pub` readable, updater pubkey not the placeholder, and no tag `v<version>` on another commit. All problems are listed together.
+1. Checks the repo: required branch, no uncommitted changes in tracked files, branch in sync with its remote, Docker running (if Linux is built), `gh` signed in, signing key file and its `.pub` readable, updater pubkey not the placeholder, no tag `v<version>` on another commit, and the files named by `--notes-file` and `--merge <file>` exist. All problems are listed together.
 2. Checks the signing key against the published release (the key rule below).
 3. With `--dry-run` it prints the plan and stops here.
 4. Sets the version in the version files and commits `chore: release v<version>`.
@@ -197,7 +197,7 @@ Every step can be repeated. A rerun continues where the failure stopped:
 - A tag `v<version>` on the same commit is reused. A tag on another commit stops the run and names the fix.
 - If the GitHub release already exists, `publish` uploads the files with `--clobber` instead of creating it.
 - `build.json` keeps the platforms already built for the same version and commit, so building one platform later does not forget the other.
-- `publish` refuses if `HEAD` is not the commit the build was made from.
+- `publish` refuses if `HEAD` is not the commit the build was made from, or if tracked files have uncommitted changes (the installers would not match the tagged commit).
 
 To add a platform to a release that is already published (for example Linux after Windows):
 

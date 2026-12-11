@@ -35,6 +35,17 @@ describe('initConfig', () => {
     expect(raw.versionFiles).toEqual(['package.json'])
   })
 
+  it('yarn: --cwd for a subfolder app, no build.linux and a note', async () => {
+    const deps = fakeDeps()
+    deps.files.set('apps/desktop/src-tauri/tauri.conf.json', '{}')
+    deps.files.set('apps/desktop/package.json', JSON.stringify({ scripts: { 'tauri:build': 'tauri build' } }))
+    deps.files.set('yarn.lock', '')
+    const raw = JSON.parse(deps.files.get(await initConfig(deps, '.'))!)
+    expect(raw.build.windows).toBe('yarn --cwd apps/desktop run tauri:build')
+    expect(raw.build.linux).toBeUndefined()
+    expect(deps.logs.join('\n')).toMatch(/Linux build needs pnpm or npm/)
+  })
+
   it('init refuses to overwrite', async () => {
     const deps = fakeDeps()
     deps.files.set('src-tauri/tauri.conf.json', '{}')
