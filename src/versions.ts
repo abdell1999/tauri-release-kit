@@ -105,15 +105,8 @@ function kindOf(config: ReleaseConfig, path: string): VersionFile['kind'] {
   return 'package.json'
 }
 
-async function trackedFiles(config: ReleaseConfig, deps: Deps): Promise<string[]> {
-  const paths = [...new Set([...config.versionFiles, config.tauriConf, cargoTomlPath(config)])]
-  const out: string[] = []
-  for (const p of paths) {
-    // The Cargo.toml is derived from tauriConf, so a missing one just means a non-Rust layout.
-    if (p === cargoTomlPath(config) && !config.versionFiles.includes(p) && !(await deps.exists(p))) continue
-    out.push(p)
-  }
-  return out
+function trackedFiles(config: ReleaseConfig): string[] {
+  return [...new Set([...config.versionFiles, config.tauriConf, cargoTomlPath(config)])]
 }
 
 async function readText(path: string, deps: Deps): Promise<string | null> {
@@ -126,7 +119,7 @@ function versionIn(kind: VersionFile['kind'], text: string): string | null {
 
 export async function readVersions(config: ReleaseConfig, deps: Deps): Promise<VersionFile[]> {
   const out: VersionFile[] = []
-  for (const path of await trackedFiles(config, deps)) {
+  for (const path of trackedFiles(config)) {
     const kind = kindOf(config, path)
     const text = await readText(path, deps)
     out.push({ path, kind, version: text === null ? null : versionIn(kind, text) })
@@ -149,7 +142,7 @@ export async function bump(
   if (!isSemver(version)) throw new Error(`"${version}" is not a valid semver version (expected MAJOR.MINOR.PATCH, no leading "v").`)
 
   const edits: { path: string; kind: VersionFile['kind']; next: string }[] = []
-  for (const path of await trackedFiles(config, deps)) {
+  for (const path of trackedFiles(config)) {
     const kind = kindOf(config, path)
     const text = await readText(path, deps)
     if (text === null) throw new Error(`Cannot read ${path}.`)

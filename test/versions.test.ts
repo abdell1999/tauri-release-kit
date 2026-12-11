@@ -70,6 +70,25 @@ describe('readVersions', () => {
   })
 })
 
+describe('missing Cargo.toml', () => {
+  it('readVersions reports null and a mismatch problem', async () => {
+    const deps = repo()
+    deps.files.delete('src-tauri/Cargo.toml')
+    const files = await readVersions(config(), deps)
+    expect(files[2]).toEqual({ path: 'src-tauri/Cargo.toml', kind: 'Cargo.toml', version: null })
+    expect(versionMismatchProblems(files, '1.0.0')).toEqual([expect.stringContaining('src-tauri/Cargo.toml')])
+  })
+
+  it('bump throws without writing or running anything', async () => {
+    const deps = repo()
+    deps.files.delete('src-tauri/Cargo.toml')
+    const before = new Map(deps.files)
+    await expect(bump(config(), '1.2.3', deps, { dryRun: false })).rejects.toThrow(/Cannot read src-tauri\/Cargo\.toml/)
+    expect(deps.files).toEqual(before)
+    expect(deps.calls).toEqual([])
+  })
+})
+
 describe('versionMismatchProblems', () => {
   it('lists each file with its version', () => {
     const problems = versionMismatchProblems([
