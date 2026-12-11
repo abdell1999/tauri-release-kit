@@ -187,7 +187,7 @@ The Linux packages are built in an Ubuntu 22.04 image that the tool builds the f
 
 - The build runs from `git archive` of the commit being released, so uncommitted files are not in it.
 - The archive is the whole repo. Install and the build command both run at the repo root. An app in a subfolder needs a command that works from the root, for example a root pnpm workspace with `pnpm --filter my-app tauri build`.
-- Install is `pnpm install --frozen-lockfile` when `packageManager` starts with `pnpm` (through corepack), otherwise `npm ci`. Yarn and Bun are not supported in the Linux build.
+- Install is `pnpm install --frozen-lockfile` when `packageManager` starts with `pnpm` (through corepack), otherwise `npm ci`. Yarn and Bun are not supported in the Linux build. The install runs with `TAURI_SIGNING_PRIVATE_KEY` and its password removed from the environment, so the install scripts of your dependencies never see them; only `build.linux.command` gets them.
 - Which packages are built follows `bundle.targets` in `tauri.conf.json`. If it is an array, only the listed `appimage`, `deb` and `rpm` are built and published; an array with none of them makes the Linux build fail. If it is `"all"` or absent, all three are.
 - The Rust target folder, the cargo registry and the pnpm store live in Docker named volumes (`trk-<app>-target`, `-cargo`, `-store`), so later builds are fast.
 - Secrets reach the container as `-e NAME` only. Variables from `env` and `build.linux.env` are passed the same way; `build.linux.env` names must be set in your shell.

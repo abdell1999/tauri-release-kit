@@ -26,9 +26,11 @@ export const LINUX_PACKAGES = ['.AppImage', '.deb', '.rpm']
  */
 export function containerScript(l: LinuxBuild, version: string, packages: string[] = LINUX_PACKAGES): string {
   if (!/^[0-9A-Za-z.+-]+$/.test(version)) throw new Error(`The version "${version}" cannot be used in the Linux build script.`)
+  // Install scripts of dependencies run without the signing key; only the build command gets it.
+  const noKey = `env ${SIGNING_NAMES.map(n => `-u ${n}`).join(' ')}`
   const install = l.packageManager.startsWith('pnpm')
-    ? 'pnpm config set store-dir /pnpm-store\npnpm install --frozen-lockfile'
-    : 'npm ci'
+    ? `pnpm config set store-dir /pnpm-store\n${noKey} pnpm install --frozen-lockfile`
+    : `${noKey} npm ci`
   const globs: Record<string, string> = {
     '.AppImage': `$b/appimage/*_${version}_*.AppImage`,
     '.deb': `$b/deb/*_${version}_*.deb`,

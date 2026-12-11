@@ -37,6 +37,14 @@ describe('volumeNames', () => {
 })
 
 describe('containerScript', () => {
+  it('installs dependencies without the signing key in the environment', () => {
+    for (const pm of ['pnpm', 'npm']) {
+      const s = containerScript({ ...LINUX, packageManager: pm }, '1.2.3')
+      const line = s.split('\n').find(l => /pnpm install|npm ci/.test(l))!
+      expect(line).toMatch(/^env -u TAURI_SIGNING_PRIVATE_KEY -u TAURI_SIGNING_PRIVATE_KEY_PASSWORD (pnpm install --frozen-lockfile|npm ci)$/)
+    }
+  })
+
   it('uses the pnpm store and a frozen lockfile for pnpm', () => {
     const s = containerScript(LINUX, '1.2.3')
     expect(s).toContain('set -e')
