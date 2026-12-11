@@ -238,10 +238,24 @@ export async function readBuildRecord(version: string, deps: Deps): Promise<Buil
   }
 }
 
-/** Writes build.json; a record of the same version and commit keeps the platforms the new one lacks. */
+const PLATFORMS: Platform[] = ['windows', 'linux']
+
+/** Folders under release-out/v<version>/ of the platforms `record` lists, in a fixed order. */
+export function builtPlatformDirs(record: BuildRecord): string[] {
+  return PLATFORMS.filter(p => record.platforms[p] !== undefined).map(p => `${outDir(record.version)}/${p}`)
+}
+
+/**
+ * Writes build.json; a record of the same version and commit keeps the platforms the new one lacks.
+ * A record of another commit replaces it, and the folders of the platforms it does not list are
+ * deleted, so installers of the older commit can never be published as this one.
+ */
 export async function writeBuildRecord(r: BuildRecord, deps: Deps): Promise<void> {
   const existing = await readBuildRecord(r.version, deps)
   const keep = existing && existing.commit === r.commit
+  if (existing && !keep) {
+    for (const p of PLATFORMS) if (r.platforms[p] === undefined) await deps.removeDir(`${outDir(r.version)}/${p}`)
+  }
   const merged: BuildRecord = {
     ...r,
     platforms: {

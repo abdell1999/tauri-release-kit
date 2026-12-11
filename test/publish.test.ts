@@ -54,6 +54,14 @@ describe('planPublish', () => {
     ])
   })
 
+  it('uploads only the platforms listed in build.json', async () => {
+    const deps = setup()
+    deps.files.set(`${OUT}/build.json`, JSON.stringify({ version: '1.2.3', commit: COMMIT, keyId: 'K', platforms: { windows: ['x'] } }))
+    const plan = await planOf(deps)
+    expect(plan.files.some(f => f.includes('/linux/'))).toBe(false)
+    expect(plan.files).toContain(`${OUT}/windows/My.App_1.2.3_x64-setup.exe`)
+  })
+
   it('tag on another commit stops', async () => {
     const deps = setup()
     deps.responses['git rev-parse -q --verify refs/tags/v1.2.3^{commit}'] = { stdout: OTHER + '\n' }

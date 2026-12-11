@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import { posix } from 'node:path'
 import type { Flags } from './args.js'
-import { buildLinux, buildWindows, outDir, readBuildRecord, readTauriConfJson, shellCommand, writeBuildRecord, type BuildRecord } from './build.js'
+import { buildLinux, buildWindows, builtPlatformDirs, outDir, readBuildRecord, readTauriConfJson, shellCommand, writeBuildRecord, type BuildRecord } from './build.js'
 import { NOT_A_GIT_REPO, NOT_IN_SYNC, repoChecks, tagProblem, versionChecks } from './checks.js'
 import { CONFIG_FILE, expandHome, parseConfig, type ReleaseConfig } from './config.js'
 import type { Deps } from './deps.js'
@@ -214,8 +214,15 @@ async function writeManifest(c: Ctx, version: string): Promise<string[]> {
   const record = await readBuildRecord(version, c.deps)
   if (!record) return [`no build found for v${version} (${outDir(version)}/build.json is missing): run build first`]
 
+  const head = await headCommit(c.deps)
+  if (head !== record.commit.trim()) {
+    return [`the build was made from ${record.commit.trim().slice(0, 7)} but HEAD is ${head.slice(0, 7)}: build again`]
+  }
+
   const dir = outDir(version)
-  const paths = [...await listOrEmpty(c.deps, `${dir}/windows`), ...await listOrEmpty(c.deps, `${dir}/linux`)]
+  // Only the platforms of this build: a folder of an older commit is never offered as this one.
+  const paths: string[] = []
+  for (const d of builtPlatformDirs(record)) paths.push(...await listOrEmpty(c.deps, d))
   const sigs = new Map<string, string>()
   for (const p of paths) if (p.endsWith('.sig')) sigs.set(p, await c.deps.readFile(p))
   const { assets, problems } = collectAssets(paths, s => sigs.get(s) ?? null, version)

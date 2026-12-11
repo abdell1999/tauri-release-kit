@@ -307,6 +307,24 @@ describe('build record', () => {
     expect(r?.platforms.windows).toBeUndefined()
     expect(r?.platforms.linux).toEqual(['l.deb'])
   })
+
+  it('a record from another commit deletes the folders of the platforms it does not list', async () => {
+    const deps = fakeDeps()
+    await writeBuildRecord(win, deps)
+    deps.files.set('release-out/v1.2.3/windows/App_1.2.3_x64-setup.exe', 'old exe')
+    deps.files.set('release-out/v1.2.3/linux/app_1.2.3_amd64.deb', 'new deb')
+    await writeBuildRecord({ ...lin, commit: 'def' }, deps)
+    expect(deps.files.has('release-out/v1.2.3/windows/App_1.2.3_x64-setup.exe')).toBe(false)
+    expect(deps.files.has('release-out/v1.2.3/linux/app_1.2.3_amd64.deb')).toBe(true)
+  })
+
+  it('a record of the same commit keeps the other platform\'s folder', async () => {
+    const deps = fakeDeps()
+    await writeBuildRecord(win, deps)
+    deps.files.set('release-out/v1.2.3/windows/App_1.2.3_x64-setup.exe', 'exe')
+    await writeBuildRecord(lin, deps)
+    expect(deps.files.has('release-out/v1.2.3/windows/App_1.2.3_x64-setup.exe')).toBe(true)
+  })
 })
 
 describe('readProductName', () => {

@@ -1,4 +1,4 @@
-import { outDir, readBuildRecord, readProductName } from './build.js'
+import { builtPlatformDirs, outDir, readBuildRecord, readProductName } from './build.js'
 import { NOT_A_GIT_REPO, tagProblem } from './checks.js'
 import type { ReleaseConfig } from './config.js'
 import type { Deps, RunResult } from './deps.js'
@@ -63,11 +63,11 @@ export async function planPublish(
   if (tagBad) problems.push(tagBad)
 
   const dir = outDir(version)
-  const files = [
-    ...await installerFiles(deps, `${dir}/windows`),
-    ...await installerFiles(deps, `${dir}/linux`),
-  ]
-  if (files.length === 0) problems.push(`no installer files found in ${dir}/windows or ${dir}/linux: run build first`)
+  // Only the platforms of this build: a folder of an older commit is never published.
+  const dirs = builtPlatformDirs(record)
+  const files: string[] = []
+  for (const d of dirs) files.push(...await installerFiles(deps, d))
+  if (files.length === 0) problems.push(`no installer files found in ${dirs.join(' or ') || `${dir}/windows or ${dir}/linux`}: run build first`)
   if (await deps.exists(`${dir}/latest.json`)) files.push(`${dir}/latest.json`)
   else problems.push(`${dir}/latest.json is missing: run manifest first`)
 

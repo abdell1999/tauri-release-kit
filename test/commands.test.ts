@@ -318,6 +318,35 @@ describe('other commands', () => {
     expect(Object.keys(latest.platforms).sort()).toEqual(['linux-x86_64', 'linux-x86_64-appimage', 'windows-x86_64'])
   })
 
+  it('manifest uses only the platforms listed in build.json', async () => {
+    const { deps } = setup()
+    const conf = JSON.parse(deps.files.get(CONF)!)
+    conf.version = '1.1.0'
+    deps.files.set(CONF, JSON.stringify(conf))
+    deps.files.set(`${OUT}/build.json`, JSON.stringify({ version: '1.1.0', commit: COMMIT, keyId: '0807060504030201', platforms: { windows: ['x'] } }))
+    deps.files.set(`${OUT}/windows/My App_1.1.0_x64-setup.exe`, 'exe')
+    deps.files.set(`${OUT}/windows/My App_1.1.0_x64-setup.exe.sig`, SIG)
+    // Left behind by a Linux build of an older commit.
+    deps.files.set(`${OUT}/linux/my-app_1.1.0_amd64.AppImage`, 'stale')
+    deps.files.set(`${OUT}/linux/my-app_1.1.0_amd64.AppImage.sig`, SIG)
+    expect(await run(deps, ['manifest'])).toBe(0)
+    const latest = JSON.parse(deps.files.get(`${OUT}/latest.json`)!)
+    expect(Object.keys(latest.platforms).sort()).toEqual(['windows-x86_64', 'windows-x86_64-nsis'])
+  })
+
+  it('manifest refuses a build made from another commit', async () => {
+    const { deps } = setup()
+    const conf = JSON.parse(deps.files.get(CONF)!)
+    conf.version = '1.1.0'
+    deps.files.set(CONF, JSON.stringify(conf))
+    deps.files.set(`${OUT}/build.json`, JSON.stringify({ version: '1.1.0', commit: 'd'.repeat(40), keyId: '0807060504030201', platforms: { windows: ['x'] } }))
+    deps.files.set(`${OUT}/windows/My App_1.1.0_x64-setup.exe`, 'exe')
+    deps.files.set(`${OUT}/windows/My App_1.1.0_x64-setup.exe.sig`, SIG)
+    expect(await run(deps, ['manifest'])).toBe(1)
+    expect(deps.logs.join('\n')).toMatch(/ddddddd.*build again/)
+    expect(deps.files.has(`${OUT}/latest.json`)).toBe(false)
+  })
+
   it('manifest fails on a signature made with another key', async () => {
     const { deps } = setup()
     const conf = JSON.parse(deps.files.get(CONF)!)
