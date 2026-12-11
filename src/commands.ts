@@ -108,6 +108,10 @@ async function loadConfig(deps: Deps, cwd: string): Promise<{ config?: ReleaseCo
 async function tauriVersion(c: Ctx): Promise<string> {
   const version = (await readTauriConfJson(c.config, c.deps)).version
   if (typeof version !== 'string' || version === '') throw new Error(`${c.config.tauriConf} has no "version".`)
+  // Same rule as a version argument: publish marks the release --latest.
+  if (!PLAIN_VERSION.test(version)) {
+    throw new Error(`${c.config.tauriConf} has version "${version}", which is not a release version: only plain MAJOR.MINOR.PATCH is built and published (no -prerelease or +build suffix)`)
+  }
   return version
 }
 

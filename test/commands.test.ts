@@ -162,6 +162,19 @@ describe('release', () => {
     }
   })
 
+  it('build, manifest and publish refuse a prerelease version in tauriConf', async () => {
+    for (const command of ['build', 'manifest', 'publish']) {
+      const { deps, events } = setup()
+      const conf = JSON.parse(deps.files.get(CONF)!)
+      conf.version = '1.1.0-beta.1'
+      deps.files.set(CONF, JSON.stringify(conf))
+      expect(await run(deps, [command, '--yes'].slice(0, command === 'publish' ? 2 : 1))).toBe(1)
+      expect(deps.logs.join('\n')).toMatch(/1\.1\.0-beta\.1.*MAJOR\.MINOR\.PATCH/)
+      expect(events).not.toContain('prompt')
+      expect(built(events)).toBe(false)
+    }
+  })
+
   it('an invalid version is a usage error', async () => {
     const { deps, events } = setup()
     expect(await run(deps, ['release', 'v1.1.0'])).toBe(2)
@@ -208,7 +221,9 @@ describe('dry run and early checks', () => {
     deps.files.set(CONF, JSON.stringify(conf))
     deps.files.set(`${OUT}/build.json`, JSON.stringify({ version: '1.1.0', commit: COMMIT, keyId: 'K', platforms: { windows: ['x'] } }))
     deps.files.set(`${OUT}/windows/My App_1.1.0_x64-setup.exe`, 'exe')
-    deps.files.set(`${OUT}/latest.json`, '{}')
+    deps.files.set(`${OUT}/windows/My App_1.1.0_x64-setup.exe.sig`, SIG)
+    const entry = { signature: SIG.trim(), url: `https://github.com/${REPO}/releases/download/v1.1.0/My.App_1.1.0_x64-setup.exe` }
+    deps.files.set(`${OUT}/latest.json`, JSON.stringify({ version: '1.1.0', notes: '', pub_date: 'd', platforms: { 'windows-x86_64': entry, 'windows-x86_64-nsis': entry } }))
     expect(await run(deps, ['publish', '--dry-run', '--yes'])).toBe(0)
     expect(events.some(e => e.startsWith('git tag') || e.startsWith('git push') || e.startsWith('gh release create') || e.startsWith('gh release upload'))).toBe(false)
     expect(deps.logs.join('\n')).toContain('Create release "My App v1.1.0"')

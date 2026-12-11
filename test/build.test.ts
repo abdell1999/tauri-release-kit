@@ -116,6 +116,13 @@ describe('buildWindows', () => {
     expect(deps.files.has('release-out/v1.2.3/windows/App_1.0.0_x64-setup.exe')).toBe(false)
   })
 
+  it('deletes the latest.json of the version: it no longer matches the new installers', async () => {
+    const deps = winDeps()
+    deps.files.set('release-out/v1.2.3/latest.json', '{}')
+    await buildWindows(config(), '1.2.3', SIGNING, deps, KEY_A)
+    expect(deps.files.has('release-out/v1.2.3/latest.json')).toBe(false)
+  })
+
   it('fails when the build command fails, without leaking secrets', async () => {
     const deps = winDeps()
     deps.responses['cmd.exe'] = { code: 1 }
@@ -189,6 +196,13 @@ describe('buildLinux', () => {
     expect(script).toContain('pnpm install --frozen-lockfile')
     expect(script).not.toContain('\r')
     expect(deps.removed).toEqual(['release-out/v1.2.3/linux', WORK])
+  })
+
+  it('deletes the latest.json of the version', async () => {
+    const deps = linuxDeps()
+    deps.files.set('release-out/v1.2.3/latest.json', '{}')
+    await buildLinux(config(), '1.2.3', 'abc123', SIGNING, deps, KEY_A)
+    expect(deps.files.has('release-out/v1.2.3/latest.json')).toBe(false)
   })
 
   it('skips the image build when the image exists', async () => {

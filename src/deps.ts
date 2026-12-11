@@ -20,6 +20,8 @@ export interface Deps {
   mkdirp(path: string): Promise<void>
   /** Creates a fresh empty directory in the OS temp dir, named after `prefix`. */
   makeTempDir(prefix: string): Promise<string>
+  /** Removes one file; no error if it does not exist. */
+  removeFile(path: string): Promise<void>
   /** Removes a directory and everything in it; no error if it does not exist. */
   removeDir(path: string): Promise<void>
   /** Body of the URL, or null on 404. Throws on any other non-OK status. */
@@ -120,6 +122,7 @@ export function realDeps(): Deps {
     copyFile: (from, to) => fs.copyFile(from, to),
     mkdirp: async path => { await fs.mkdir(path, { recursive: true }) },
     makeTempDir: prefix => fs.mkdtemp(join(tmpdir(), prefix)),
+    removeFile: path => fs.rm(path, { force: true }),
     removeDir: path => fs.rm(path, { recursive: true, force: true }),
     fetchText: async url => {
       const res = await fetch(url)

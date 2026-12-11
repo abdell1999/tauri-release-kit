@@ -130,7 +130,9 @@ async function collect(
     throw new Error(`Signed with another key than the one configured (the updater would reject them): ${wrong.join(', ')}`)
   }
   const dest = `${outDir(version)}/${platform}`
-  // Stale files of an earlier build must not linger next to this one.
+  // Stale files of an earlier build must not linger next to this one, and the manifest
+  // of the earlier build no longer matches these signatures.
+  await deps.removeFile(`${outDir(version)}/latest.json`)
   await deps.removeDir(dest)
   await deps.mkdirp(dest)
   const copied: string[] = []

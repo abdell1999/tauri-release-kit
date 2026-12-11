@@ -13,16 +13,28 @@ function config(): ReleaseConfig {
   return c
 }
 
+const URL = 'https://github.com/o/r/releases/download/v1.2.3'
+
+/** The latest.json `manifest` would write for the installers of setup(). */
+function latestJson(over: { version?: string; windowsSig?: string; extra?: Record<string, { signature: string; url: string }> } = {}): string {
+  const win = { signature: over.windowsSig ?? 'sig-w', url: `${URL}/My.App_1.2.3_x64-setup.exe` }
+  return JSON.stringify({
+    version: over.version ?? '1.2.3', notes: '', pub_date: 'd',
+    platforms: { 'windows-x86_64': win, 'windows-x86_64-nsis': win, 'linux-x86_64-deb': { signature: 'sig-d', url: `${URL}/my-app_1.2.3_amd64.deb` }, ...over.extra },
+  })
+}
+
 function setup(over: { buildCommit?: string; head?: string } = {}): FakeDeps {
   const deps = fakeDeps({ confirmAnswer: 'publish' })
   deps.files.set('src-tauri/tauri.conf.json', JSON.stringify({ productName: 'My App' }))
   deps.files.set(`${OUT}/build.json`, JSON.stringify({
     version: '1.2.3', commit: over.buildCommit ?? COMMIT, keyId: 'K', platforms: { windows: ['x'], linux: ['y'] },
   }))
-  deps.files.set(`${OUT}/latest.json`, '{}')
+  deps.files.set(`${OUT}/latest.json`, latestJson())
   deps.files.set(`${OUT}/windows/My.App_1.2.3_x64-setup.exe`, 'a')
-  deps.files.set(`${OUT}/windows/My.App_1.2.3_x64-setup.exe.sig`, 's')
+  deps.files.set(`${OUT}/windows/My.App_1.2.3_x64-setup.exe.sig`, 'sig-w\n')
   deps.files.set(`${OUT}/linux/my-app_1.2.3_amd64.deb`, 'b')
+  deps.files.set(`${OUT}/linux/my-app_1.2.3_amd64.deb.sig`, 'sig-d')
   deps.responses['git rev-parse HEAD'] = { stdout: (over.head ?? COMMIT) + '\n' }
   deps.responses['git rev-parse --abbrev-ref HEAD'] = { stdout: 'main\n' }
   deps.responses['git rev-parse -q --verify refs/tags/v1.2.3^{commit}'] = { code: 1 }
@@ -50,8 +62,50 @@ describe('planPublish', () => {
       `${OUT}/windows/My.App_1.2.3_x64-setup.exe`,
       `${OUT}/windows/My.App_1.2.3_x64-setup.exe.sig`,
       `${OUT}/linux/my-app_1.2.3_amd64.deb`,
+      `${OUT}/linux/my-app_1.2.3_amd64.deb.sig`,
       `${OUT}/latest.json`,
     ])
+  })
+
+  it('stale latest.json stops: a signature differs from the .sig beside the installer', async () => {
+    const deps = setup()
+    deps.files.set(`${OUT}/latest.json`, latestJson({ windowsSig: 'sig-of-an-older-build' }))
+    const r = await planPublish(config(), '1.2.3', deps, {})
+    expect(r.plan).toBeUndefined()
+    expect(r.problems.join('\n')).toMatch(/latest\.json is stale: run manifest/)
+  })
+
+  it('stale latest.json stops: another version, or an installer it does not list', async () => {
+    const d1 = setup()
+    d1.files.set(`${OUT}/latest.json`, latestJson({ version: '1.2.2' }))
+    expect((await planPublish(config(), '1.2.3', d1, {})).problems.join('\n')).toMatch(/latest\.json is stale: run manifest/)
+    const d2 = setup()
+    const partial = JSON.parse(latestJson())
+    delete partial.platforms['linux-x86_64-deb']
+    d2.files.set(`${OUT}/latest.json`, JSON.stringify(partial))
+    expect((await planPublish(config(), '1.2.3', d2, {})).problems.join('\n')).toMatch(/latest\.json is stale: run manifest/)
+  })
+
+  it('accepts merged entries whose installers were published earlier (not here)', async () => {
+    const deps = setup()
+    deps.files.set(`${OUT}/latest.json`, latestJson({ extra: { 'linux-x86_64-rpm': { signature: 'sig-r', url: `${URL}/my-app-1.2.3-1.x86_64.rpm` } } }))
+    expect((await planPublish(config(), '1.2.3', deps, {})).problems).toEqual([])
+  })
+
+  it('stops on a branch other than requireBranch', async () => {
+    const deps = setup()
+    deps.responses['git rev-parse --abbrev-ref HEAD'] = { stdout: 'feature\n' }
+    const r = await planPublish(config(), '1.2.3', deps, {})
+    expect(r.plan).toBeUndefined()
+    expect(r.problems.join('\n')).toMatch(/on branch feature; releases are made from main/)
+  })
+
+  it('stops on a detached HEAD', async () => {
+    const deps = setup()
+    deps.responses['git rev-parse --abbrev-ref HEAD'] = { stdout: 'HEAD\n' }
+    const r = await planPublish(config(), '1.2.3', deps, {})
+    expect(r.plan).toBeUndefined()
+    expect(r.problems.join('\n')).toMatch(/detached/)
   })
 
   it('uploads only the platforms listed in build.json', async () => {
@@ -92,9 +146,19 @@ describe('planPublish', () => {
 
   it('detects an existing release', async () => {
     const deps = setup()
-    deps.responses['gh release view'] = { code: 0 }
-    expect((await planOf(deps)).releaseExists).toBe(true)
-    expect(deps.calls.find(c => c.cmd === 'gh')?.args).toEqual(['release', 'view', 'v1.2.3', '-R', 'o/r'])
+    deps.responses['gh release view'] = { code: 0, stdout: '{"isDraft":false}\n' }
+    const plan = await planOf(deps)
+    expect(plan.releaseExists).toBe(true)
+    expect(plan.releaseIsDraft).toBe(false)
+    expect(deps.calls.find(c => c.cmd === 'gh')?.args).toEqual(['release', 'view', 'v1.2.3', '-R', 'o/r', '--json', 'isDraft'])
+  })
+
+  it('detects a draft left by an interrupted create', async () => {
+    const deps = setup()
+    deps.responses['gh release view'] = { code: 0, stdout: '{"isDraft":true}' }
+    const plan = await planOf(deps)
+    expect(plan.releaseExists).toBe(true)
+    expect(plan.releaseIsDraft).toBe(true)
   })
 })
 
@@ -132,7 +196,7 @@ describe('publish', () => {
   it('rerun with existing release uploads with --clobber', async () => {
     const deps = setup()
     deps.responses['git rev-parse -q --verify refs/tags/v1.2.3^{commit}'] = { stdout: COMMIT + '\n' }
-    deps.responses['gh release view'] = { code: 0 }
+    deps.responses['gh release view'] = { code: 0, stdout: '{"isDraft":false}' }
     const plan = await planOf(deps)
     expect(plan.tagExists).toBe(true)
     deps.calls.length = 0
@@ -142,6 +206,21 @@ describe('publish', () => {
       ['gh', 'release', 'upload', 'v1.2.3', ...plan.files, '--clobber', '-R', 'o/r'],
     ])
     expect(deps.logs).toContain('already done: tag v1.2.3')
+  })
+
+  it('rerun on a draft release uploads, then publishes the draft as latest', async () => {
+    const deps = setup()
+    deps.responses['git rev-parse -q --verify refs/tags/v1.2.3^{commit}'] = { stdout: COMMIT + '\n' }
+    deps.responses['gh release view'] = { code: 0, stdout: '{"isDraft":true}' }
+    const plan = await planOf(deps)
+    expect(describePlan(plan).join('\n')).toMatch(/draft/)
+    deps.calls.length = 0
+    await publish(plan, deps, { yes: true })
+    expect(publishCalls(deps)).toEqual([
+      ['git', 'push', '--atomic', 'origin', 'main', 'v1.2.3'],
+      ['gh', 'release', 'upload', 'v1.2.3', ...plan.files, '--clobber', '-R', 'o/r'],
+      ['gh', 'release', 'edit', 'v1.2.3', '-R', 'o/r', '--draft=false', '--latest'],
+    ])
   })
 
   it('declined confirmation changes nothing', async () => {

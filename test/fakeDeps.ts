@@ -11,7 +11,8 @@ export interface RunCall { cmd: string; args: string[]; opts?: { cwd?: string; e
  *   Unmatched commands answer { code: 0, stdout: '', stderr: '' }.
  * - `secret` / `confirmAnswer`: what promptSecret returns and what confirm accepts (typed line).
  * - `logs`: every `log` line.
- * - `tempDirs` / `removed`: directories handed out by makeTempDir (`/tmp/<prefix><n>`, n from 1) and removed by removeDir.
+ * - `tempDirs` / `removed`: directories handed out by makeTempDir (`/tmp/<prefix><n>`, n from 1) and removed by removeDir
+ *   (removeFile only deletes the key and is not recorded).
  */
 export interface FakeDeps extends Deps {
   files: Map<string, string>
@@ -64,6 +65,7 @@ export function fakeDeps(overrides: Partial<FakeDeps> = {}): FakeDeps {
       fake.tempDirs.push(dir)
       return dir
     },
+    async removeFile(path) { files.delete(path) },
     async removeDir(path) {
       for (const key of [...files.keys()]) if (key.startsWith(path + '/')) files.delete(key)
       fake.removed.push(path)
