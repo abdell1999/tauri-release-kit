@@ -1,0 +1,169 @@
+import { describe, expect, it } from 'vitest'
+import { parseConfig, type ReleaseConfig } from '../src/config.js'
+import { describePlan, planPublish, publish } from '../src/publish.js'
+import { fakeDeps, type FakeDeps } from './fakeDeps.js'
+
+const COMMIT = 'a'.repeat(40)
+const OTHER = 'b'.repeat(40)
+const OUT = 'release-out/v1.2.3'
+
+function config(): ReleaseConfig {
+  const { config: c, problems } = parseConfig({ publicRepo: 'o/r', signing: { key: '/k' } }, '/home/test')
+  if (!c) throw new Error(problems.join(', '))
+  return c
+}
+
+function setup(over: { buildCommit?: string; head?: string } = {}): FakeDeps {
+  const deps = fakeDeps({ confirmAnswer: 'publish' })
+  deps.files.set('src-tauri/tauri.conf.json', JSON.stringify({ productName: 'My App' }))
+  deps.files.set(`${OUT}/build.json`, JSON.stringify({
+    version: '1.2.3', commit: over.buildCommit ?? COMMIT, keyId: 'K', platforms: { windows: ['x'], linux: ['y'] },
+  }))
+  deps.files.set(`${OUT}/latest.json`, '{}')
+  deps.files.set(`${OUT}/windows/My.App_1.2.3_x64-setup.exe`, 'a')
+  deps.files.set(`${OUT}/windows/My.App_1.2.3_x64-setup.exe.sig`, 's')
+  deps.files.set(`${OUT}/linux/my-app_1.2.3_amd64.deb`, 'b')
+  deps.responses['git rev-parse HEAD'] = { stdout: (over.head ?? COMMIT) + '\n' }
+  deps.responses['git rev-parse --abbrev-ref HEAD'] = { stdout: 'main\n' }
+  deps.responses['git rev-parse -q --verify refs/tags/v1.2.3^{commit}'] = { code: 1 }
+  deps.responses['gh release view'] = { code: 1, stderr: 'release not found' }
+  return deps
+}
+
+async function planOf(deps: FakeDeps, notesFile?: string) {
+  const r = await planPublish(config(), '1.2.3', deps, { notesFile })
+  if (!r.plan) throw new Error(r.problems.join(', '))
+  return r.plan
+}
+
+const publishCalls = (deps: FakeDeps) => deps.calls.filter(c => c.args[0] !== 'rev-parse' && c.args[1] !== 'view').map(c => [c.cmd, ...c.args])
+
+describe('planPublish', () => {
+  it('collects installers, signatures and latest.json but never build.json', async () => {
+    const plan = await planOf(setup())
+    expect(plan.tag).toBe('v1.2.3')
+    expect(plan.title).toBe('My App v1.2.3')
+    expect(plan.branch).toBe('main')
+    expect(plan.releaseExists).toBe(false)
+    expect(plan.tagExists).toBe(false)
+    expect(plan.files).toEqual([
+      `${OUT}/windows/My.App_1.2.3_x64-setup.exe`,
+      `${OUT}/windows/My.App_1.2.3_x64-setup.exe.sig`,
+      `${OUT}/linux/my-app_1.2.3_amd64.deb`,
+      `${OUT}/latest.json`,
+    ])
+  })
+
+  it('tag on another commit stops', async () => {
+    const deps = setup()
+    deps.responses['git rev-parse -q --verify refs/tags/v1.2.3^{commit}'] = { stdout: OTHER + '\n' }
+    const r = await planPublish(config(), '1.2.3', deps, {})
+    expect(r.plan).toBeUndefined()
+    expect(r.problems.join('\n')).toMatch(/tag v1\.2\.3 already exists/)
+  })
+
+  it('build.json from another commit stops', async () => {
+    const r = await planPublish(config(), '1.2.3', setup({ buildCommit: OTHER }), {})
+    expect(r.plan).toBeUndefined()
+    expect(r.problems.join('\n')).toMatch(/build again/)
+  })
+
+  it('stops without build.json, latest.json or installers, and with a missing notes file', async () => {
+    const deps = setup()
+    deps.files.delete(`${OUT}/build.json`)
+    expect((await planPublish(config(), '1.2.3', deps, {})).problems.join('\n')).toMatch(/build/)
+    const d2 = setup()
+    d2.files.delete(`${OUT}/latest.json`)
+    expect((await planPublish(config(), '1.2.3', d2, {})).problems.join('\n')).toMatch(/manifest/)
+    const d3 = setup()
+    for (const k of [...d3.files.keys()]) if (/windows|linux/.test(k)) d3.files.delete(k)
+    expect((await planPublish(config(), '1.2.3', d3, {})).problems.join('\n')).toMatch(/no installer/)
+    const r = await planPublish(config(), '1.2.3', setup(), { notesFile: 'NOTES.md' })
+    expect(r.problems.join('\n')).toMatch(/NOTES\.md/)
+  })
+
+  it('detects an existing release', async () => {
+    const deps = setup()
+    deps.responses['gh release view'] = { code: 0 }
+    expect((await planOf(deps)).releaseExists).toBe(true)
+    expect(deps.calls.find(c => c.cmd === 'gh')?.args).toEqual(['release', 'view', 'v1.2.3', '-R', 'o/r'])
+  })
+})
+
+describe('publish', () => {
+  it('creates tag, pushes branch and tag atomically, creates release', async () => {
+    const deps = setup()
+    const plan = await planOf(deps)
+    deps.calls.length = 0
+    await publish(plan, deps, { yes: false })
+    expect(publishCalls(deps)).toEqual([
+      ['git', 'tag', '-a', 'v1.2.3', '-m', 'v1.2.3', COMMIT],
+      ['git', 'push', '--atomic', 'origin', 'main', 'v1.2.3'],
+      ['gh', 'release', 'create', 'v1.2.3', ...plan.files, '-R', 'o/r', '--target', 'main', '--title', 'My App v1.2.3', '--latest', '--generate-notes'],
+    ])
+  })
+
+  it('uses --notes-file when given, --generate-notes otherwise', async () => {
+    const deps = setup()
+    deps.files.set('NOTES.md', 'hi')
+    const plan = await planOf(deps, 'NOTES.md')
+    deps.calls.length = 0
+    await publish(plan, deps, { yes: true })
+    const create = deps.calls.find(c => c.args[1] === 'create')!.args
+    expect(create.slice(-2)).toEqual(['--notes-file', 'NOTES.md'])
+    expect(create).not.toContain('--generate-notes')
+  })
+
+  it('never passes --prerelease', async () => {
+    const deps = setup()
+    const plan = await planOf(deps)
+    await publish(plan, deps, { yes: true })
+    expect(deps.calls.some(c => c.args.includes('--prerelease'))).toBe(false)
+  })
+
+  it('rerun with existing release uploads with --clobber', async () => {
+    const deps = setup()
+    deps.responses['git rev-parse -q --verify refs/tags/v1.2.3^{commit}'] = { stdout: COMMIT + '\n' }
+    deps.responses['gh release view'] = { code: 0 }
+    const plan = await planOf(deps)
+    expect(plan.tagExists).toBe(true)
+    deps.calls.length = 0
+    await publish(plan, deps, { yes: true })
+    expect(publishCalls(deps)).toEqual([
+      ['git', 'push', '--atomic', 'origin', 'main', 'v1.2.3'],
+      ['gh', 'release', 'upload', 'v1.2.3', ...plan.files, '--clobber', '-R', 'o/r'],
+    ])
+    expect(deps.logs).toContain('already done: tag v1.2.3')
+  })
+
+  it('declined confirmation changes nothing', async () => {
+    const deps = setup()
+    deps.confirmAnswer = 'no'
+    const plan = await planOf(deps)
+    deps.calls.length = 0
+    await publish(plan, deps, { yes: false })
+    expect(deps.calls).toEqual([])
+    expect(deps.logs).toContain('Nothing was published.')
+    expect(deps.logs.some(l => l.includes('v1.2.3'))).toBe(true)
+  })
+
+  it('throws with the command name and stderr when a command fails', async () => {
+    const deps = setup()
+    const plan = await planOf(deps)
+    deps.responses['git push'] = { code: 1, stderr: 'rejected\nsecond' }
+    await expect(publish(plan, deps, { yes: true })).rejects.toThrow(/git push.*rejected/s)
+  })
+})
+
+describe('describePlan', () => {
+  it('lists tag, push, repo, action, files and notes', async () => {
+    const plan = await planOf(setup())
+    const text = describePlan(plan).join('\n')
+    expect(text).toContain('v1.2.3')
+    expect(text).toContain('aaaaaaa')
+    expect(text).toContain('o/r')
+    expect(text).toContain('My.App_1.2.3_x64-setup.exe')
+    expect(text).not.toContain('release-out')
+    expect(text).toMatch(/generated/)
+  })
+})
