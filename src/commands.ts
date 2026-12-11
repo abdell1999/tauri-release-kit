@@ -27,7 +27,7 @@ export const USAGE = [
   'Options:',
   '  --dry-run                    release/bump/publish: show the plan, change nothing',
   '  --skip-preflight             release: do not run the preflight commands',
-  '  --skip-windows               release: do not build Windows installers',
+  '  --skip-windows               release/check: do not build Windows installers',
   '  --skip-linux                 release/check: do not build Linux packages',
   '  --windows, --linux           build: only these platforms',
   '  --notes-file <md>            release notes, also the "notes" of latest.json',

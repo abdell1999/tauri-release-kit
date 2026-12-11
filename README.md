@@ -115,7 +115,7 @@ Versions are plain `MAJOR.MINOR.PATCH`: no leading `v`, no leading zeros, no `-p
 | --- | --- | --- |
 | `--dry-run` | `release`, `bump`, `publish` | Show the plan and change nothing. No password is asked. On `build` and `manifest` it is a usage error: `build` itself is the rehearsal, it only writes to `release-out/`. On `init` too, since `init` only writes the config file. |
 | `--skip-preflight` | `release` | Do not run the `preflight` commands. |
-| `--skip-windows` | `release` | Do not build Windows installers. |
+| `--skip-windows` | `release`, `check` | Do not build Windows installers. |
 | `--skip-linux` | `release`, `check` | Do not build Linux packages. |
 | `--windows`, `--linux` | `build` | Build only these platforms. |
 | `--notes-file <md>` | `manifest`, `publish`, `release` | Release notes. They are also the `notes` of `latest.json`. Without it GitHub generates the notes and `notes` is empty. |
