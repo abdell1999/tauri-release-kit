@@ -5,8 +5,10 @@ const SIGNING_NAMES = ['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_P
 
 /** Image name for a Linux build recipe; changes only with what is baked into the image. */
 export function imageTag(l: LinuxBuild): string {
+  // Up to 0.1.2 a pinned npm was ignored: another tag, so those images are not reused.
+  const packageManager = l.packageManager.startsWith('npm@') ? `${l.packageManager} (installed)` : l.packageManager
   const hash = createHash('sha256')
-    .update([l.node, l.rust, l.packageManager, l.aptPackages.join(' ')].join('|'))
+    .update([l.node, l.rust, packageManager, l.aptPackages.join(' ')].join('|'))
     .digest('hex')
     .slice(0, 12)
   return `tauri-release-kit-linux:${hash}`

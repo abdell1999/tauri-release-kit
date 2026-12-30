@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { LinuxBuild } from '../src/config.js'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { containerScript, dockerRunArgs, imageTag, volumeNames } from '../src/docker.js'
 
 const LINUX: LinuxBuild = {
@@ -23,6 +25,22 @@ describe('imageTag', () => {
     expect(imageTag({ ...LINUX, packageManager: 'npm' })).not.toBe(base)
     expect(imageTag({ ...LINUX, aptPackages: [] })).not.toBe(base)
     expect(imageTag({ ...LINUX, command: 'other', env: ['X'] })).toBe(base)
+  })
+
+  it('leaves behind the images of 0.1.2 and earlier only for a pinned npm, which they ignored', () => {
+    const old = (l: LinuxBuild) => `tauri-release-kit-linux:${createHash('sha256')
+      .update([l.node, l.rust, l.packageManager, l.aptPackages.join(' ')].join('|')).digest('hex').slice(0, 12)}`
+    const npm = { ...LINUX, packageManager: 'npm@12.2.3' }
+    expect(imageTag(npm)).not.toBe(old(npm))
+    expect(imageTag({ ...LINUX, packageManager: 'npm' })).toBe(old({ ...LINUX, packageManager: 'npm' }))
+    expect(imageTag(LINUX)).toBe(old(LINUX))
+  })
+})
+
+describe('linux.Dockerfile', () => {
+  it('installs the npm version of packageManager', () => {
+    const file = readFileSync(new URL('../templates/linux.Dockerfile', import.meta.url), 'utf8')
+    expect(file).toMatch(/npm@\*\) npm install -g "\$PACKAGE_MANAGER"/)
   })
 })
 

@@ -24,10 +24,11 @@ RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE%%.*}.x" | bash - \
   && apt-get install -y nodejs \
   && rm -rf /var/lib/apt/lists/*
 
-# Corepack only for pnpm; npm ships with Node.
+# Corepack only for pnpm. npm ships with Node: installed again only when a version is pinned.
 RUN case "$PACKAGE_MANAGER" in \
       pnpm@*) corepack enable && corepack prepare "$PACKAGE_MANAGER" --activate ;; \
       pnpm) corepack enable && corepack prepare pnpm@latest --activate ;; \
+      npm@*) npm install -g "$PACKAGE_MANAGER" ;; \
     esac
 
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST"

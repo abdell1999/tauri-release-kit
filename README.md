@@ -185,7 +185,7 @@ So before building, the tool reads the published `latest.json` (`https://github.
 
 ## Linux builds in Docker
 
-The Linux packages are built in an Ubuntu 22.04 image that the tool builds the first time and reuses until the recipe changes (`node`, `rust`, `packageManager`, `aptPackages`). It carries the Tauri 2 system libraries (webkit2gtk 4.1, GTK 3 and so on), Node.js, Rust, and `corepack` for pnpm.
+The Linux packages are built in an Ubuntu 22.04 image that the tool builds the first time and reuses until the recipe changes (`node`, `rust`, `packageManager`, `aptPackages`). It carries the Tauri 2 system libraries (webkit2gtk 4.1, GTK 3 and so on), Node.js, Rust, and the package manager: pnpm through `corepack`, or the npm version of `packageManager` (without a version, the npm that ships with Node).
 
 - The build runs from `git archive` of the commit being released, so uncommitted files are not in it.
 - The archive is the whole repo. Install and the build command both run at the repo root. An app in a subfolder needs a command that works from the root, for example a root pnpm workspace with `pnpm --filter my-app tauri build`.
