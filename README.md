@@ -133,13 +133,15 @@ Versions are plain `MAJOR.MINOR.PATCH`: no leading `v`, no leading zeros, no `-p
 1. Checks the repo: required branch, no uncommitted changes in tracked files, branch in sync with its remote, Docker running (if Linux is built), `gh` signed in, signing key file and its `.pub` readable, updater pubkey not the placeholder, no tag `v<version>` on another commit, and the files named by `--notes-file` and `--merge <file>` exist. All problems are listed together.
 2. Checks the signing key against the published release (the key rule below).
 3. With `--dry-run` it prints the plan and stops here.
-4. Sets the version in the version files and commits `chore: release v<version>`.
-5. Runs the `preflight` commands.
-6. Loads the signing key and asks for its password once, then builds Windows and Linux.
+4. Runs the `preflight` commands. If one fails or changes tracked files, it stops with no version commit made.
+5. Sets the version in the version files and commits `chore: release v<version>`.
+6. Loads the signing key and asks for its password once, then builds Windows and Linux. If the Windows build changes tracked files it stops before Linux and names them: commit and push them (`tauri build` regenerates `src-tauri/gen/schemas`, for example), then run it again.
 7. Writes `latest.json`.
 8. Publishes: tag `v<version>`, push of the branch and the tag, GitHub release marked as latest. It shows the plan and asks you to type `publish`, unless you passed `--yes`.
 
 Prereleases are never published. Nothing is published while any check reports a problem.
+
+An uncommitted change is a tracked file whose content differs from the commit. Files that only changed line endings (`git status` lists them on Windows) do not count.
 
 ### Output
 

@@ -46,8 +46,8 @@ describe('repoChecks', () => {
 
   it('uncommitted tracked changes', async () => {
     const deps = repo()
-    deps.responses['git status --porcelain --untracked-files=no'] = { stdout: ' M src/a.ts\n' }
-    expect(await repoChecks(config(), deps, opts)).toEqual(['uncommitted changes in tracked files: commit or stash them first'])
+    deps.responses['git diff'] = { stdout: '1\t0\tsrc/a.ts\0' }
+    expect(await repoChecks(config(), deps, opts)).toEqual(['uncommitted changes in tracked files (src/a.ts): commit or stash them first'])
   })
 
   it('local differs from upstream', async () => {

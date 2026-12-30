@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 import { posix } from 'node:path'
 import type { Flags } from './args.js'
 import { buildLinux, buildWindows, builtPlatformDirs, outDir, readBuildRecord, readTauriConfJson, shellCommand, writeBuildRecord, type BuildRecord } from './build.js'
-import { NOT_A_GIT_REPO, NOT_IN_SYNC, repoChecks, tagProblem, uncommittedProblem, versionChecks } from './checks.js'
+import { changedFiles, NOT_A_GIT_REPO, NOT_IN_SYNC, repoChecks, tagProblem, uncommittedProblem, versionChecks } from './checks.js'
 import { CONFIG_FILE, expandHome, parseConfig, type ReleaseConfig } from './config.js'
 import type { Deps } from './deps.js'
 import { initConfig } from './init.js'
@@ -160,6 +160,11 @@ async function buildAll(c: Ctx, version: string, p: Platforms, expectedKeyId: st
     c.out.step(`Building Windows installers: ${c.config.build.windows}`)
     platforms.windows = await buildWindows(c.config, version, signing, c.deps, expectedKeyId)
     for (const f of platforms.windows) c.out.info(`  ${f}`)
+    // Publishing would refuse these: say so now, before the long Linux build.
+    const changed = await changedFiles(c.deps)
+    if (changed !== null) {
+      throw new Error(`the Windows build changed tracked files (${changed}), so the installers would not match the released commit: commit and push them, then run it again`)
+    }
   }
   if (p.linux) {
     c.out.step(`Building Linux packages in Docker: ${c.config.build.linux!.command}`)
@@ -398,17 +403,7 @@ async function cmdRelease(c: Ctx, version: string): Promise<number> {
     return 0
   }
 
-  out.step(`Setting version ${version}`)
-  const bumped = await bump(config, version, deps, { dryRun: false })
-  out.info(bumped.committed
-    ? `  changed ${bumped.changed.join(', ')} and committed "chore: release v${version}"`
-    : `  already done: every version file has ${version}`)
-  const mismatches = await versionChecks(config, deps, version)
-  if (mismatches.length > 0) {
-    out.problems(mismatches)
-    return 1
-  }
-
+  // Before the version commit: a failing test leaves nothing to undo.
   if (c.flags.skipPreflight) out.step('Preflight skipped (--skip-preflight)')
   else {
     for (const command of config.preflight) {
@@ -420,6 +415,22 @@ async function cmdRelease(c: Ctx, version: string): Promise<number> {
         return 1
       }
     }
+    const changed = await changedFiles(deps)
+    if (changed !== null) {
+      out.problems([`the preflight commands changed tracked files (${changed}): commit and push them, or restore them, then run release again`])
+      return 1
+    }
+  }
+
+  out.step(`Setting version ${version}`)
+  const bumped = await bump(config, version, deps, { dryRun: false })
+  out.info(bumped.committed
+    ? `  changed ${bumped.changed.join(', ')} and committed "chore: release v${version}"`
+    : `  already done: every version file has ${version}`)
+  const mismatches = await versionChecks(config, deps, version)
+  if (mismatches.length > 0) {
+    out.problems(mismatches)
+    return 1
   }
 
   await buildAll(c, version, platforms, rule.expectedKeyId)

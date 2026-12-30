@@ -42,11 +42,26 @@ async function keyProblems(deps: Deps, keyPath: string): Promise<string[]> {
   return problems
 }
 
+/**
+ * Tracked files whose content differs from HEAD, as "a, b and 3 more", or null.
+ * Not `git status`: it also lists files that only changed line endings, and `tauri build` rewrites
+ * gen/schemas with LF over a CRLF checkout. Committing those would change nothing.
+ */
+export async function changedFiles(deps: Deps): Promise<string | null> {
+  const diff = await git(deps, ['diff', '--numstat', '-z', '--no-renames', '--no-ext-diff', 'HEAD'])
+  if (diff.code !== 0) throw new Error(`git diff failed: ${firstLine(diff.stderr)}`)
+  // Each entry is "<added>\t<deleted>\t<path>".
+  const paths = diff.stdout.split('\0').filter(e => e !== '').map(e => e.split('\t').slice(2).join('\t'))
+  if (paths.length === 0) return null
+  const rest = paths.length - 5
+  return paths.slice(0, 5).join(', ') + (rest > 0 ? ` and ${rest} more` : '')
+}
+
 /** Uncommitted changes in tracked files, or null. Checked before a build and before publishing. */
 export async function uncommittedProblem(deps: Deps): Promise<string | null> {
-  const status = await git(deps, ['status', '--porcelain', '--untracked-files=no'])
-  if (status.stdout.trim() === '') return null
-  return 'uncommitted changes in tracked files: the build would not match the tagged commit. Commit or stash them, then build again'
+  const files = await changedFiles(deps)
+  if (files === null) return null
+  return `uncommitted changes in tracked files (${files}): the build would not match the tagged commit. Commit or stash them, then build again`
 }
 
 async function pubkeyProblems(config: ReleaseConfig, deps: Deps): Promise<string[]> {
@@ -71,10 +86,8 @@ export async function repoChecks(config: ReleaseConfig, deps: Deps, o: CheckOpti
     problems.push(`you are on branch ${current}; releases are made from ${config.requireBranch}`)
   }
 
-  const status = await git(deps, ['status', '--porcelain', '--untracked-files=no'])
-  if (status.stdout.trim() !== '') {
-    problems.push('uncommitted changes in tracked files: commit or stash them first')
-  }
+  const changed = await changedFiles(deps)
+  if (changed !== null) problems.push(`uncommitted changes in tracked files (${changed}): commit or stash them first`)
 
   if (config.requireInSyncWithRemote) problems.push(...await remoteProblems(deps))
 

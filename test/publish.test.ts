@@ -275,10 +275,10 @@ describe('planPublish title', () => {
 describe('planPublish clean tree', () => {
   it('uncommitted changes stop publish: the build would not match the tagged commit', async () => {
     const deps = setup()
-    deps.responses['git status --porcelain --untracked-files=no'] = { stdout: ' M src/main.ts\n' }
+    deps.responses['git diff'] = { stdout: '1\t0\tsrc/main.ts\0' }
     const r = await planPublish(config(), '1.2.3', deps, {})
     expect(r.plan).toBeUndefined()
-    expect(r.problems.join('\n')).toMatch(/uncommitted changes/)
+    expect(r.problems.join('\n')).toContain('uncommitted changes in tracked files (src/main.ts)')
   })
 })
 

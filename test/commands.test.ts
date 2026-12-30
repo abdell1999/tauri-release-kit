@@ -70,10 +70,19 @@ const at = (events: string[], prefix: string): number => {
 }
 const built = (events: string[]) => events.some(e => e.startsWith('cmd.exe /d /s /c "pnpm tauri build"') || e.startsWith('docker run'))
 
+/** The working tree is clean until `command` runs; then `path` has changes. */
+function dirtyAfter(deps: FakeDeps, command: string, path: string): void {
+  const { run } = deps
+  deps.run = async (cmd, args, opts) => {
+    if ([cmd, ...args].join(' ').startsWith(command)) deps.responses['git diff'] = { stdout: `1\t1\t${path}\0` }
+    return run(cmd, args, opts)
+  }
+}
+
 describe('release', () => {
   it('release stops before bump when a check fails', async () => {
     const { deps, events } = setup()
-    deps.responses['git status'] = { stdout: ' M src/main.ts\n' }
+    deps.responses['git diff'] = { stdout: '1\t0\tsrc/main.ts\0' }
     expect(await run(deps, ['release', '1.1.0', '--yes'])).toBe(1)
     expect(deps.logs.join('\n')).toContain('✗ uncommitted changes')
     expect(events.filter(e => e.startsWith('write '))).toEqual([])
@@ -103,11 +112,11 @@ describe('release', () => {
     const { deps, events } = setup({ published: true })
     expect(await run(deps, ['release', '1.1.0', '--yes'])).toBe(0)
     const order = [
-      'git status',
+      'git diff',
       'git fetch --tags',
+      'cmd.exe /d /s /c "pnpm test"',
       'write package.json',
       'git commit -m chore: release v1.1.0',
-      'cmd.exe /d /s /c "pnpm test"',
       'prompt',
       'cmd.exe /d /s /c "pnpm tauri build"',
       'docker run',
@@ -151,6 +160,32 @@ describe('release', () => {
     expect(await run(deps, ['release', '1.1.0', '--yes'])).toBe(1)
     expect(events).not.toContain('prompt')
     expect(built(events)).toBe(false)
+    // No version commit is left behind: the fix can be committed and pushed as usual.
+    expect(events.some(e => e.startsWith('write ') || e.startsWith('git commit'))).toBe(false)
+  })
+
+  it('stops before the version commit when a preflight command changes tracked files', async () => {
+    const { deps, events } = setup()
+    dirtyAfter(deps, 'cmd.exe /d /s /c "pnpm test"', 'src/format.ts')
+    expect(await run(deps, ['release', '1.1.0', '--yes'])).toBe(1)
+    expect(deps.logs.join('\n')).toContain('✗ the preflight commands changed tracked files (src/format.ts)')
+    expect(events.some(e => e.startsWith('write ') || e.startsWith('git commit'))).toBe(false)
+  })
+
+  it('stops after the Windows build, before Linux, when it changed tracked files, and names them', async () => {
+    for (const argv of [['release', '1.1.0', '--yes'], ['build', '--windows', '--linux']]) {
+      const { deps, events } = setup()
+      if (argv[0] === 'build') {
+        for (const file of ['package.json', CONF, 'src-tauri/Cargo.toml']) deps.files.set(file, deps.files.get(file)!.replaceAll('1.0.0', '1.1.0'))
+      }
+      dirtyAfter(deps, 'cmd.exe /d /s /c "pnpm tauri build"', 'src-tauri/gen/schemas/capabilities.json')
+      expect(await run(deps, argv)).toBe(1)
+      const out = deps.logs.join('\n')
+      expect(out).toContain('✗ the Windows build changed tracked files (src-tauri/gen/schemas/capabilities.json)')
+      expect(out).toContain('commit and push them')
+      expect(events.some(e => e.startsWith('docker run'))).toBe(false)
+      expect(events.some(e => e.startsWith('git tag') || e.startsWith('git push') || e.startsWith('gh release create'))).toBe(false)
+    }
   })
 
   it('a prerelease or build suffix is a usage error with no side effects', async () => {
@@ -356,7 +391,7 @@ describe('other commands', () => {
 
   it('build refuses uncommitted changes in tracked files', async () => {
     const { deps, events } = setup()
-    deps.responses['git status --porcelain --untracked-files=no'] = { stdout: ' M src/main.ts\n' }
+    deps.responses['git diff'] = { stdout: '1\t0\tsrc/main.ts\0' }
     expect(await run(deps, ['build'])).toBe(1)
     expect(deps.logs.join('\n')).toContain('✗ uncommitted changes in tracked files')
     expect(events).not.toContain('prompt')
